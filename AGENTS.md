@@ -8,8 +8,8 @@ Este documento é a **fonte de verdade operacional** para qualquer agente princi
 
 O **`arkhos`** (**Arkhos**) é um microserviço backend open-source em **Go (Golang)** que centraliza, protege e abstrai o armazenamento de arquivos multi-cloud com Envelope Encryption e URLs assinadas.
 - **Documentação de Referência Obrigatória:**
-  - [docs/PRD.md](file:///Users/zarathon/Devel/file-vault/docs/PRD.md) — Requisitos funcionais, contratos de API, esquema do PostgreSQL, delta entre clouds e roadmap.
-  - [docs/ANALISE_MERCADO_E_ARQUITETURA.md](file:///Users/zarathon/Devel/file-vault/docs/ANALISE_MERCADO_E_ARQUITETURA.md) — Referências de criptografia, padrões de engenharia e benchmarks do mercado.
+  - [docs/PRD.md](file:///Users/zarathon/Devel/arkhos/docs/PRD.md) — Requisitos funcionais, contratos de API, esquema do PostgreSQL, delta entre clouds e roadmap.
+  - [docs/ANALISE_MERCADO_E_ARQUITETURA.md](file:///Users/zarathon/Devel/arkhos/docs/ANALISE_MERCADO_E_ARQUITETURA.md) — Referências de criptografia, padrões de engenharia e benchmarks do mercado.
 
 ---
 
@@ -91,13 +91,14 @@ Qualquer agente implementando features no `src/` deve respeitar estes 6 pilares:
 
 ## 4. Padrões de Código Go (Code Style & Tooling)
 
-1. **Idiomatic Go:** Siga os padrões da standard library, *Effective Go* e trate todos os erros explicitamente com contexto (`fmt.Errorf("doing X: %w", err)`). Nunca ignore erros com `_` em operações de I/O, banco ou criptografia.
-2. **Logs e Observabilidade:** Use exclusivamente `log/slog` (structured logging JSON). Nunca logue chaves (`DEK`, `KEK`, `MasterKey`, `API Key` em texto claro ou URLs assinadas completas com token em logs públicos).
-3. **Testabilidade:**
+1. **100% English Codebase (Regra Estrita):** Todo código escrito (nomes de pacotes, structs, interfaces, funções, variáveis, constantes, comentários, docstrings, mensagens de erro, mensagens de log, schemas SQL, migrations e scripts de IaC) **DEVE ser escrito exclusivamente em inglês**.
+2. **Idiomatic Go:** Siga os padrões da standard library, *Effective Go* e trate todos os erros explicitamente com contexto (`fmt.Errorf("doing X: %w", err)`). Nunca ignore erros com `_` em operações de I/O, banco ou criptografia.
+3. **Logs e Observabilidade:** Use exclusivamente `log/slog` (structured logging JSON). Nunca logue chaves (`DEK`, `KEK`, `MasterKey`, `API Key` em texto claro ou URLs assinadas completas com token em logs públicos).
+4. **Testabilidade:**
    - Todo pacote crítico (`internal/crypto`, `internal/kms`, `internal/storage`, `internal/service`) deve ter testes unitários (`*_test.go`) cobrindo casos felizes, arquivos multi-chunk, adulteração de bytes (esperando erro de autenticação GCM), `Range` requests e expiração de prazo.
-4. **Verificação antes de concluir qualquer tarefa:**
+5. **Verificação antes de concluir qualquer tarefa:**
    ```bash
-   cd /Users/zarathon/Devel/file-vault/src && go vet ./... && go test -race ./...
+   cd /Users/zarathon/Devel/arkhos/src && go vet ./... && go test -race ./...
    ```
 
 ---
