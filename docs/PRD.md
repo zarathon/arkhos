@@ -3,123 +3,262 @@
 | Metadado | Detalhe |
 | :--- | :--- |
 | **Nome do Projeto** | `arkhos` (**Arkhos**) |
-| **Versão do Documento** | `2.0.0` |
-| **Status** | Especificação Consolidada (Pronto para Implementação) |
-| **Stack Principal** | Go (Golang), PostgreSQL, Multi-Cloud Object Storage (AWS S3, GCP Cloud Storage, Azure Blob Storage, Local Disk) |
+| **Versão do Documento** | `3.0.0` |
+| **Status** | Especificação Orientada por Jornadas Evolutivas (Pronto para Implementação) |
+| **Stack Principal** | Go (Golang), PostgreSQL, OpenTofu (IaC), Multi-Cloud Object Storage (AWS S3, GCP Cloud Storage, Azure Blob Storage, Local Disk) |
 | **Tipo de Sistema** | Microserviço Open-Source Multi-Cliente de Segurança, Envelope Encryption e Abstração Multi-Cloud de Arquivos |
 
 ---
 
-## 1. Visão Geral e Objetivo do Produto
+## 1. Visão Geral e Filosofia Evolutiva do Produto
 
 O **Arkhos** (`arkhos`) é um microserviço backend open-source desenvolvido em **Go (Golang)** projetado para centralizar, proteger e abstrair a camada de armazenamento de arquivos para aplicações e serviços consumidores.
 
-O sistema opera com um modelo **Dinâmico por Cliente (Tenant/Application Client)**:
-- Cada **Cliente** cadastrado no **Arkhos** é associado a **um Big Bucket (ou Container)** exclusivo em seu provedor de nuvem definido (**AWS S3**, **Google Cloud Storage**, **Azure Blob Storage** ou **Local Disk**).
-- Dentro desse Big Bucket, o cliente tem total liberdade para organizar seus arquivos usando **divisões lógicas livres** (`logical_path`, pastas/prefixos dinâmicos, contextos ou departamentos) sem precisar provisionar novos recursos físicos na nuvem a cada nova necessidade.
-- O serviço oferece dois modos claros e distintos de operação (`upload_mode`):
-  1. **`STREAM_ENVELOPE` (Server-Side Envelope Encryption via Stream):** O arquivo passa em stream ($O(1)$ RAM) pelo Arkhos (`POST /v1/files/upload`), tem `SHA-256` e *Magic Bytes* validados on-the-fly, é criptografado em chunks enumerados de `4 MB` (`AES-256-GCM`) com uma `DEK` única por arquivo (envelopada pela `KEK` do cliente) e salvo no Big Bucket.
-  2. **`PRESIGNED_CLOUD` (Upload/Download Direto via URL Assinada da Cloud):** O Arkhos gera URLs temporárias assinadas nativamente na AWS, GCP ou Azure (`POST /v1/files/presign-upload`). O cliente envia o binário direto para a Cloud (utilizando a criptografia server-side nativa da Cloud, sem Envelope Encryption do Arkhos), com validação estrita de submissão no prazo via **Callback Síncrono (`POST /confirm`)** e **Worker de Reconciliação + Lazy Check**.
+### 1.1. Pilares do Produto
+- **Multi-Tenancy Dinâmico ("1 Big Bucket por Cliente + Divisão Livre"):** Cada Cliente cadastrado possui **um Big Bucket (ou Container)** exclusivo em seu provedor definido (`AWS_S3`, `GCP_GCS`, `AZURE_BLOB` ou `LOCAL_DISK`). Dentro dele, organiza arquivos livremente via caminhos lógicos sanitizados (`logical_path`), com versionamento imutável.
+- **Dois Modos Claros de Operação (`upload_mode`):**
+  1. **`STREAM_ENVELOPE` (Server-Side Envelope Encryption via Stream):** O arquivo passa em stream ($O(1)$ RAM) pelo Arkhos, tem `SHA-256` e *Magic Bytes* validados on-the-fly, é criptografado em chunks enumerados de `4 MB` (`AES-256-GCM`) com uma `DEK` única por arquivo (envelopada pela `KEK` do cliente via `KMSProvider`) e salvo no Big Bucket.
+  2. **`PRESIGNED_CLOUD` (Upload/Download Direto via URL Assinada da Cloud):** O Arkhos gera URLs temporárias assinadas nativamente na AWS, GCP ou Azure. O cliente envia o binário direto para a Cloud (com criptografia server-side nativa da Cloud), com validação estrita de submissão no prazo via **Callback Síncrono (`POST /confirm`)** e **Worker de Reconciliação + Lazy Check**.
 
----
-
-## 2. Análise Comparativa (Delta de Funcionalidades): AWS S3 vs. Google Cloud Storage vs. Azure Blob Storage
-
-As 3 grandes clouds suportam nativamente upload e download por URL assinada, porém possuem mecânicas, limites e headers obrigatórios diferentes que a interface `storage.Provider` do Arkhos equaliza.
-
-### 2.1. Matriz Comparativa (O "Delta" entre as 3 Clouds)
-
-| Funcionalidade / Critério | AWS S3 (`aws-sdk-go-v2`) | Google Cloud Storage (`cloud.google.com/go/storage`) | Azure Blob Storage (`azblob`) | Como o Arkhos Equaliza (Abstração) |
-| :--- | :--- | :--- | :--- | :--- |
-| **Nome do Conceito de URL Assinada** | **Presigned URL** (SigV4) | **Signed URL** (V4 Signing) | **SAS Token / SAS URL** (*Shared Access Signature* - Service/User Delegation SAS) | Interface única `GeneratePresignedUpload()` retornando `URL`, `HTTP Method` (`PUT`) e `RequiredHeaders`. |
-| **Nome do "Big Bucket"** | Bucket | Bucket | Container (dentro de uma *Storage Account*) | Mapeado na tabela `clients` como `bucket_name`. |
-| **Trava de Tamanho Exato / Máximo no Upload (`PUT`)** | No `PUT` assinado simples, assina-se o header `Content-Length` exato. | Suporta assinar o header `Content-Length` exato ou header `x-goog-content-length-range: min,max` direto na Signed URL V4. | O SAS Token de `PUT` não trava o `Content-Length` máximo criptograficamente na URL, exigindo validação pós-upload via `GetProperties`. | O Arkhos assina `Content-Length` + `Content-Type` quando suportado e faz validação estrita via `Stat/Head/GetProperties` antes de selar o arquivo (`SEALED`). |
-| **Trava de Checksum / Hash Nativo na URL** | Suporta assinar `x-amz-checksum-sha256`. | Suporta assinar `Content-MD5` ou validar `CRC32C` / `MD5`. | Suporta header `Content-MD5` ou `x-ms-content-crc64` validado pelo Azure no `PUT`. | O Arkhos valida `size_bytes`, `ETag` e metadados no callback de confirmação (`/confirm`) e no Worker de Reconciliação. |
-| **Revogação Antes do Prazo Expirar** | Só revoga se invalidar a credencial IAM/STS que gerou a URL. | Só revoga se invalidar a chave da Service Account / Token IAM. | Suporta **Stored Access Policy** ou revogação de *User Delegation Key*. | Uso de **TTL curto** por padrão (ex: `5 a 15 minutos`) em todas as 3 clouds. |
-| **Headers Obrigatórios Específicos no Cliente** | Apenas os headers assinados (ex: `Content-Type`). | Apenas os headers assinados (ex: `Content-Type`). | **ATENÇÃO (Delta Crítico):** O Azure exige obrigatoriamente o header `x-ms-blob-type: BlockBlob` na requisição `PUT` do cliente. | O endpoint `presign-upload` do Arkhos sempre retorna um mapa `required_headers`. Para o Azure, inclui `"x-ms-blob-type": "BlockBlob"`. |
-| **Criptografia Nativa da Cloud (`PRESIGNED_CLOUD`)** | `SSE-S3` (padrão) ou `SSE-KMS`. | Google-managed key (padrão) ou `CMEK`. | Microsoft-managed key (padrão) ou *Encryption Scope*. | Transparente no bucket do cliente para arquivos `PRESIGNED_CLOUD`. |
-
----
-
-### 2.2. Validação de Upload Submetido no Prazo (Callback & Reconciliação)
-
-Quando o Arkhos gera uma URL assinada nativa da AWS, GCP ou Azure (modo `PRESIGNED_CLOUD`), o upload ocorre direto entre o cliente e a Cloud.
-
-No **MVP**, a validação de prazo e integridade opera com **Dupla Garantia Síncrona + Assíncrona (Sem dependência de infraestrutura de eventos externos como SNS/PubSub/EventGrid)**:
+### 1.2. Estratégia de Construção por Jornadas Evolutivas (Vertical Slices)
+Em vez de construir o sistema em camadas horizontais isoladas (que só funcionam quando 100% do projeto termina), o desenvolvimento do **Arkhos** é estruturado em **5 Jornadas Evolutivas**. Cada jornada entrega uma **fatia vertical completa e funcional do produto** (Banco de Dados + Criptografia/Storage + Regra de Negócio + API HTTP + Testes Unitários/Integração + Coleção Postman):
 
 ```mermaid
-sequenceDiagram
-    participant Client as Aplicação / Frontend
-    participant Arkhos as Arkhos API (Go)
-    participant DB as PostgreSQL
-    participant Cloud as AWS S3 / GCP GCS / Azure Blob
-    participant Worker as Reconciler Worker (Go)
-
-    Note over Client,Arkhos: 1. Solicitação de Upload Assinado (PRESIGNED_CLOUD)
-    Client->>Arkhos: POST /v1/files/presign-upload (logical_path, size_bytes, content_type, ttl_seconds: 600)
-    Arkhos->>DB: Cria registro status=PENDING_UPLOAD (upload_expires_at = NOW + 600s)
-    Arkhos->>Cloud: Gera URL Assinada (PUT) com expiração de 600s
-    Arkhos-->>Client: Retorna file_id (UUIDv7), upload_url, required_headers, expires_at
-
-    Note over Client,Cloud: 2. Upload Direto na Cloud (Dentro da janela de TTL)
-    Client->>Cloud: HTTP PUT upload_url + required_headers
-    Cloud-->>Client: 200 OK / 201 Created (ETag)
-
-    Note over Client,Cloud: 3. Validação e Confirmação
-    alt Caminho A: Callback Explícito da Aplicação (Síncrono - Fluxo Principal)
-        Client->>Arkhos: POST /v1/files/{file_id}/confirm
-        Arkhos->>Cloud: Stat / HeadObject / GetProperties
-        alt Objeto válido e dentro da política (size_bytes exato e prazo válido)
-            Arkhos->>DB: Atualiza status=SEALED, sealed_at=NOW(), grava Audit Log
-            Arkhos-->>Client: 200 OK (Arquivo Validado e Selado)
-        else Objeto viola size_bytes ou política
-            Arkhos->>Cloud: DeleteObject (Remove objeto inválido imediatamente)
-            Arkhos->>DB: Atualiza status=CORRUPTED, grava Audit Log
-            Arkhos-->>Client: 422 Unprocessable Entity
-        end
-    else Caminho B: Prazo Expirou sem Callback (Worker de Reconciliação + Lazy Check no GET)
-        Worker->>DB: Busca arquivos com status=PENDING_UPLOAD e upload_expires_at < NOW()
-        Worker->>Cloud: Stat / HeadObject / GetProperties
-        alt Objeto foi enviado dentro do prazo (LastModified <= upload_expires_at) e size_bytes bate
-            Worker->>DB: Recupera e marca como status=SEALED, sealed_at=NOW(), grava Audit Log
-        else Objeto NÃO existe ou violou tamanho/prazo
-            Worker->>Cloud: DeleteObject (Limpa objeto órfão/inválido se existir)
-            Worker->>DB: Marca como status=EXPIRED, grava Audit Log
-        end
-    end
+flowchart LR
+    J1["Jornada 1\nOnboarding & Cofre\nCriptográfico Base"] --> J2["Jornada 2\nVersionamento, Listagem,\nHTTP Range & Links HMAC"]
+    J2 --> J3["Jornada 3\nParidade Multi-Cloud\n& Presigned URLs + Worker"]
+    J3 --> J4["Jornada 4\nGovernança, Path Policies,\nWORM, Shredding & JWT"]
+    J4 --> J5["Jornada 5\nAuditoria Hash-Chained,\nCLI arkhosctl & OpenTofu"]
 ```
 
-> [!NOTE]
-> **Roadmap Pós-MVP (Fase Futura):** A ingestão de webhooks nativos de eventos das clouds (`AWS SNS/EventBridge`, `GCP Pub/Sub`, `Azure EventGrid` em `/v1/webhooks/cloud/{provider}`) e o disparo de webhooks de saída (`callback_webhook_url`) ficam reservados para evolução futura pós-MVP, mantendo o core do MVP enxuto e 100% autocontido.
+> [!IMPORTANT]
+> **Invariantes de Engenharia Aplicáveis a Todas as Jornadas:**
+> 1. **100% English Codebase:** Todo código-fonte Go, pacotes, structs, funções, variáveis, comentários, logs estruturados (`slog`), mensagens de erro, migrations SQL, testes e módulos OpenTofu devem ser escritos estritamente em inglês.
+> 2. **TDD & Qualidade Contínua:** Toda feature inicia pelos testes. Ao fim de cada jornada, `go vet ./...` e `go test -race ./...` devem passar 100% verdes, o binário deve compilar em `dist/` e a coleção Postman em `docs/` deve ser criada/atualizada.
+> 3. **Identificadores `UUIDv7`:** Todas as tabelas e APIs usam `UUIDv7` (16 bytes nativos no tipo `UUID` do PostgreSQL).
 
 ---
 
-## 3. Especificação Criptográfica: Chunked Envelope Encryption & KMS
+## 2. As 5 Jornadas Evolutivas do Produto
 
-### 3.1. Layout Binário do Chunked AEAD (`AES-256-GCM`)
-Todo arquivo enviado via **`STREAM_ENVELOPE`** (`POST /v1/files/upload`) é processado em stream ($O(1)$ RAM) com as seguintes invariantes:
+---
 
-1. **Sem Header Binário no Objeto do Bucket:** O objeto salvo no Cloud Storage contém estritamente a sequência contígua de chunks criptografados. Todos os parâmetros criptográficos (`encrypted_dek`, `chunk_size_bytes`, `nonce_prefix`) residem apenas no PostgreSQL.
-2. **Tamanho do Chunk:** Padrão de **`4 MB` (`4194304 bytes`)** de texto claro por chunk.
-   - Cada chunk criptografado ocupa `len(plaintext_chunk) + 16 bytes` (GCM Auth Tag de 128 bits), totalizando `4194320 bytes` para chunks cheios.
-3. **Chave do Arquivo (`DEK`):** 32 bytes (256 bits) gerados via `crypto/rand` exclusivamente para cada versão de arquivo.
-4. **Estrutura Determinística do Nonce (12 bytes por Chunk):**
-   - `Bytes 0..6 (7 bytes)`: `nonce_prefix` aleatório gerado via `crypto/rand` por arquivo (salvo na coluna `files.nonce_prefix`).
+### Jornada 1 (J1): Onboarding de Cliente & Cofre Criptográfico Base (`STREAM_ENVELOPE`)
+
+#### 2.1.1. Objetivo e Valor de Produto
+Entregar o **coração criptográfico do Arkhos** funcionando de ponta a ponta. Ao final da J1, um administrador já consegue provisionar um Cliente com seu Big Bucket (em `LOCAL_DISK` ou `AWS_S3`/MinIO), gerar sua chave criptográfica `KEK` envelopada pelo KMS interno, emitir uma `API Key` e permitir que a aplicação cliente faça upload e download de arquivos em stream ($O(1)$ RAM) protegidos com Chunked `AES-256-GCM`.
+
+#### 2.1.2. Escopo Funcional e Técnico da J1
+1. **Infraestrutura Local Base (`iac/docker-compose.yml`):**
+   - Containers para **PostgreSQL 16** e **MinIO** (S3-compatible) para desenvolvimento e testes de integração locais.
+2. **KMS Interno (`internal/kms`) e Motor Chunked AEAD (`internal/crypto`):**
+   - Implementação da interface `KMSProvider` com `INTERNAL_MASTER_KEY` (`HKDF-SHA256` a partir de `ARKHOS_MASTER_KEY` + `AES-256-GCM` com `AAD = client_id`).
+   - Pipeline de streaming `AES-256-GCM` em chunks de `4 MB` (`4194304 bytes` plaintext -> `4194320 bytes` ciphertext), cálculo de `SHA-256` on-the-fly (`io.TeeReader`) e detecção de MIME type real via *Magic Bytes* nos primeiros `512 bytes`.
+   - Limpeza explícita de memória (`zero-out`) de `plaintextDEK` e `plaintextKEK` ao término de cada stream.
+3. **Storage Providers Iniciais (`internal/storage`):**
+   - Interface `storage.Provider` implementada para **`LOCAL_DISK`** e **`AWS_S3`** (`aws-sdk-go-v2`, suportando `endpoint_url` customizado para MinIO/R2 e criação automática de bucket via `ensure_bucket: true`).
+4. **Onboarding Administrativo e Autenticação por API Key (`internal/auth`):**
+   - Proteção das rotas `/v1/admin/*` via `ARKHOS_ADMIN_TOKEN` (`subtle.ConstantTimeCompare`).
+   - Geração e validação de API Keys (`ak_live_<slug>_<random32>`) verificadas por hash `SHA-256`, validando status do cliente (`ACTIVE`), `scopes` (`files:write`, `files:read`), `allowed_path_prefixes` e `expires_at`.
+
+#### 2.1.3. Contratos de API Entregues na J1
+- **`POST /v1/admin/clients`**
+  - Cria o cliente, gera a `KEK` de 32 bytes envelopada pelo KMS, criptografa `cloud_credentials` (se enviadas) e executa `EnsureBucket` se `ensure_bucket: true`.
+- **`POST /v1/admin/clients/{client_id}/api-keys`**
+  - Emite uma API Key para o cliente com `scopes` e `allowed_path_prefixes`, retornando o segredo em texto claro apenas no `201 Created`.
+- **`POST /v1/files/upload`**
+  - Headers: `Authorization: ApiKey <key>` (ou `Bearer <key>`), `X-Logical-Path: <path>`, `X-File-Metadata: <json_opcional>`.
+  - Sanitiza `logical_path`, valida escopo/prefixo, faz stream criptografado em chunks de `4 MB` para o Big Bucket do cliente (`storage_object_key = "<logical_dir>/<file_id>_<filename>"`), persiste com `status = SEALED`, `version = 1` e retorna metadados do arquivo (`201 Created`).
+- **`GET /v1/files/{file_id}/content`**
+  - Valida que o arquivo pertence ao `client_id` autenticado e está `SEALED`, descriptografa os chunks em stream ($O(1)$ RAM), verificando cada tag GCM e `AAD`, e entrega o binário original com `Content-Type` e `ETag`.
+
+#### 2.1.4. Incremento de Banco de Dados da J1
+- Migration inicial criando as tabelas `clients`, `client_api_keys` e `files`.
+
+#### 2.1.5. Critérios de Aceite (Definition of Done — J1)
+- [ ] Testes unitários do motor `internal/crypto` validando arquivos vazios, arquivos menores que 1 chunk, arquivos exatamente de 4 MB, arquivos multi-chunk (ex: 10 MB), rejeição imediata em caso de byte adulterado, reordenação de chunks ou truncamento do último chunk (`final_flag != 0x01`).
+- [ ] Testes unitários de `internal/kms` validando `WrapKEK`/`UnwrapKEK` e falha de autenticação se o `client_id` (`AAD`) for trocado.
+- [ ] Testes de integração de ponta a ponta (Onboarding -> API Key -> Upload Stream -> Download Stream) rodando contra `LOCAL_DISK` e `AWS_S3` (MinIO).
+- [ ] Criação da coleção Postman (`docs/arkhos.postman_collection.json`) cobrindo todos os fluxos da J1.
+
+---
+
+### Jornada 2 (J2): Ciclo de Vida de Leitura, Versionamento Imutável, HTTP Range & Links Temporários HMAC
+
+#### 2.2.1. Objetivo e Valor de Produto
+Transformar o cofre criptográfico básico da J1 em um sistema rico de gestão e entrega de arquivos. Ao final da J2, o cliente pode atualizar arquivos mantendo histórico imutável de versões (`v1, v2, v3...`), navegar pelas divisões/pastas do seu Big Bucket, fazer streaming parcial de vídeos/PDFs grandes criptografados (`HTTP Range 206 Partial Content`) sem descriptografar o arquivo inteiro, e gerar links temporários de download (`HMAC-SHA256`) para entregar ao frontend/usuário final.
+
+#### 2.2.2. Escopo Funcional e Técnico da J2
+1. **Versionamento Imutável por `(client_id, logical_path)`:**
+   - Novos uploads no mesmo `logical_path` calculam atomicamente `version = COALESCE(MAX(version), 0) + 1`, geram novo `file_id` (`UUIDv7`), nova `DEK` e novo `storage_object_key`, preservando as versões anteriores intactas.
+2. **Suporte a `HTTP Range Requests` em Chunks Criptografados:**
+   - Ao receber `Range: bytes=start-end` no download, o Arkhos calcula exatamente quais chunks criptografados (`first_chunk..last_chunk`) cobrem o intervalo, solicita apenas os bytes correspondentes (`cipher_start..cipher_end`) ao Storage Provider, descriptografa somente esses chunks e retorna a fatia exata com status `206 Partial Content` e headers `Content-Range` e `Accept-Ranges: bytes`.
+3. **Links Temporários de Download para `STREAM_ENVELOPE` (Stateless HMAC):**
+   - Token assinado via `HMAC-SHA256` (derivado da `ARKHOS_MASTER_KEY`) contendo `file_id`, `client_id`, `expires_at` (Unix timestamp) e `disposition` (`inline` ou `attachment`).
+   - Validação stateless em memória em tempo constante, permitindo download direto no navegador com suporte a `Range`.
+
+#### 2.2.3. Contratos de API Entregues na J2
+- **`GET /v1/files/{file_id}`**
+  - Retorna todos os metadados do arquivo (`id`, `logical_path`, `version`, `mime_type`, `size_plaintext_bytes`, `sha256_plaintext`, `status`, `custom_metadata`, `created_at`, `sealed_at`) sem trafegar o binário.
+- **`GET /v1/files?prefix=financeiro/2026/&include_versions=false&limit=50&cursor=...`**
+  - Lista arquivos dentro do Big Bucket do cliente filtrando por prefixo de `logical_path` (respeitando `allowed_path_prefixes` da credencial) e filtros de `custom_metadata`.
+  - Por padrão (`include_versions=false`), retorna apenas a última versão `SEALED` de cada `logical_path`. Com `include_versions=true`, lista todo o histórico de versões.
+- **`GET /v1/files/{file_id}/content` (Evolução: Suporte a Header `Range`)**
+  - Suporta `Range: bytes=start-end` retornando `206 Partial Content`.
+- **`POST /v1/files/{file_id}/presign-download`**
+  - Recebe `{ "ttl_seconds": 300, "disposition": "inline" }` e retorna `{ "download_url": ".../v1/files/{file_id}/download?token=...", "expires_at": "..." }`.
+- **`GET /v1/files/{file_id}/download?token=<hmac_token>`**
+  - Endpoint público (autenticado exclusivamente pelo `token` HMAC na query string) que faz stream descriptografado do arquivo (com suporte a `Range`).
+
+#### 2.2.4. Incremento de Banco de Dados da J2
+- Índices otimizados em `files` para busca por prefixo, versionamento `(client_id, logical_path, version DESC)` e índice GIN em `custom_metadata`.
+
+#### 2.2.5. Critérios de Aceite (Definition of Done — J2)
+- [ ] Testes unitários e de integração validando upload de 3 versões seguidas no mesmo `logical_path`, verificando que a listagem padrão retorna `v3` e `include_versions=true` retorna `v3, v2, v1`, todas baixáveis individualmente por seu `file_id`.
+- [ ] Testes de `HTTP Range` cobrindo bytes dentro do primeiro chunk, bytes cruzando a fronteira entre o chunk 0 e o chunk 1, bytes no último chunk e ranges inválidos (`416 Range Not Satisfiable`).
+- [ ] Testes do token HMAC de download cobrindo download válido, token expirado (`401/403`), token adulterado e tentativa de usar o token de um `file_id` em outro `file_id`.
+- [ ] Coleção Postman atualizada com cenários da J2.
+
+---
+
+### Jornada 3 (J3): Paridade Multi-Cloud (AWS S3, GCP GCS, Azure Blob) & URLs Assinadas com Reconciliação (`PRESIGNED_CLOUD`)
+
+#### 2.3.1. Objetivo e Valor de Produto
+Habilitar a **abstração Multi-Cloud completa nas 3 grandes nuvens** e o segundo modo de operação do Arkhos (`PRESIGNED_CLOUD`). Clientes que precisam de offload de banda para arquivos pesados (como vídeos e mídias enviados direto pelo frontend/mobile para a Cloud) passam a contar com geração unificada de URLs assinadas nativas para AWS S3, Google Cloud Storage e Azure Blob Storage, com validação estrita de prazo e tamanho via Callback Síncrono (`/confirm`), *Lazy Check* e Worker de Reconciliação.
+
+#### 2.3.2. Escopo Funcional e Técnico da J3
+1. **Expansão Multi-Cloud no Ambiente Local (`iac/docker-compose.yml`):**
+   - Adição dos emuladores **Azurite** (Azure Blob Storage) e **fake-gcs-server** (Google Cloud Storage) ao lado do PostgreSQL e MinIO.
+2. **Adaptadores `GCP_GCS` e `AZURE_BLOB` (`internal/storage`):**
+   - Implementação completa de `storage.Provider` para Google Cloud Storage e Azure Blob Storage (suportando tanto `STREAM_ENVELOPE` quanto `PRESIGNED_CLOUD`).
+   - Equalização do delta de URLs assinadas (`required_headers`, incluindo obrigatoriamente `"x-ms-blob-type": "BlockBlob"` no Azure).
+3. **Fluxo `PRESIGNED_CLOUD` e Reconciler Worker (`internal/worker`):**
+   - Registro inicial com `status = PENDING_UPLOAD` e `upload_expires_at = NOW() + ttl_seconds`.
+   - Endpoint `/confirm` que executa `Stat / HeadObject / GetProperties` na Cloud: valida existência, janela de prazo e tamanho exato (`size_bytes == size_plaintext_bytes`). Se violar a política (ex: upload maior/menor que o autorizado), deleta o objeto da Cloud imediatamente e marca `status = CORRUPTED` (`422 Unprocessable Entity`).
+   - **Reconciler Worker em Background + Lazy Check no `GET /v1/files/{id}`:** Varre periodicamente registros `PENDING_UPLOAD` cujo `upload_expires_at < NOW()`. Se o objeto existir na Cloud, tiver sido enviado dentro do prazo (`LastModified <= upload_expires_at`) e tiver o tamanho exato, promove para `SEALED`; caso contrário, deleta qualquer lixo na Cloud e marca como `EXPIRED`.
+   - **`presign-download` Polimórfico:** Para arquivos com `upload_mode == PRESIGNED_CLOUD`, o endpoint `POST /v1/files/{id}/presign-download` retorna a URL assinada nativa de leitura (`GET`) direto do S3, GCS ou Azure Blob.
+
+#### 2.3.3. Contratos de API Entregues na J3
+- **`POST /v1/files/presign-upload`**
+  - Recebe `logical_path`, `content_type`, `size_bytes`, `sha256` (opcional), `ttl_seconds` e `metadata`.
+  - Retorna `file_id`, `version`, `client_bucket`, `cloud_provider`, `upload_url`, `http_method: "PUT"`, `required_headers`, `expires_at` e `confirm_url`.
+- **`POST /v1/files/{file_id}/confirm`**
+  - Valida o objeto na Cloud via `Stat`, sela o arquivo (`status = SEALED`) ou rejeita/deleta em caso de violação de tamanho/prazo.
+- **`POST /v1/files/{file_id}/presign-download` (Evolução Polimórfica)**
+  - Retorna URL assinada nativa da Cloud para `PRESIGNED_CLOUD` e URL assinada HMAC do Arkhos para `STREAM_ENVELOPE`.
+
+#### 2.3.4. Matriz de Equalização Multi-Cloud Implementada na J3
+
+| Critério | AWS S3 (`aws-sdk-go-v2`) | GCP Cloud Storage (`storage`) | Azure Blob Storage (`azblob`) | Comportamento Unificado no Arkhos |
+| :--- | :--- | :--- | :--- | :--- |
+| **Mecanismo de Presign** | Presigned URL (SigV4) | Signed URL (V4 Signing) | Service / User Delegation SAS | `GeneratePresignedUpload()` retorna `URL`, `PUT` e `RequiredHeaders`. |
+| **Headers Obrigatórios** | `Content-Type` | `Content-Type` | `Content-Type` + **`x-ms-blob-type: BlockBlob`** | Mapa `required_headers` injetado automaticamente pelo cliente. |
+| **Validação de Tamanho** | Header assinado + `HeadObject` | Header assinado + `Attrs` | Validação pós-upload via `GetProperties` | `Stat()` no `/confirm` e no Worker; deleta objeto imediatamente se `size != size_plaintext_bytes`. |
+
+#### 2.3.5. Critérios de Aceite (Definition of Done — J3)
+- [ ] Testes de integração passando para as 3 clouds (`AWS_S3`, `GCP_GCS`, `AZURE_BLOB`) tanto no modo `STREAM_ENVELOPE` quanto no modo `PRESIGNED_CLOUD`.
+- [ ] Teste de segurança garantindo que se um cliente fizer upload via URL assinada com tamanho diferente do declarado em `size_bytes`, o `/confirm` deleta o objeto do bucket, marca `CORRUPTED` e retorna `422`.
+- [ ] Teste do `Reconciler Worker` validando: (a) recuperação automática para `SEALED` de arquivo enviado no prazo mas sem chamada ao `/confirm`, e (b) transição para `EXPIRED` quando o upload nunca ocorreu.
+- [ ] Coleção Postman atualizada com fluxos Presigned Upload -> PUT -> Confirm -> Presigned Download.
+
+---
+
+### Jornada 4 (J4): Governança, Path Policies, WORM, Crypto-Shredding & Autenticação JWT
+
+#### 2.4.1. Objetivo e Valor de Produto
+Adicionar governança corporativa, conformidade regulatória (LGPD/GDPR/WORM) e federação de identidade ao Arkhos. Ao final da J4, os clientes podem autenticar via **JWT (OIDC/JWKS ou HMAC)** além de API Keys, configurar regras granulares por pasta (`client_path_policies`), proteger arquivos contra exclusão com trava **WORM (`retain_until`)**, executar **Crypto-Shredding** instantâneo (`DELETE ?shred=true`) e contar com expiração automática de arquivos (`expires_at`).
+
+#### 2.4.2. Escopo Funcional e Técnico da J4
+1. **Autenticação Dual Completa (API Key + JWT por Cliente):**
+   - Validação de tokens `Bearer <JWT>` contra o `jwt_config` cadastrado no cliente (`issuer`, `audience`, `jwks_uri` com cache de chaves públicas ou `secret`, extraindo `actor` e `scopes`).
+2. **Motor de Políticas por Pasta (`client_path_policies` com *Longest-Prefix Match*):**
+   - Resolução automática da política cujo `path_prefix` normalizado for o prefixo mais longo que casa com o `logical_path` do arquivo.
+   - Aplicação de restrições da política: `upload_mode` obrigatório (ex: forçar `STREAM_ENVELOPE` em `confidencial/`), `max_file_size_bytes`, `allowed_mime_types` (validado contra *Magic Bytes* no stream ou `Stat` no presigned), `retention_days` (calcula `retain_until`) e `default_ttl_seconds` (calcula `expires_at`), além da validação de `storage_quota_bytes` do cliente.
+3. **Retenção Legal WORM (`retain_until`), Soft-Delete e Crypto-Shredding:**
+   - Qualquer tentativa de `DELETE` (seja soft-delete ou shred) em um arquivo com `retain_until != NULL && retain_until > NOW()` é bloqueada com **`423 Locked`**.
+   - `DELETE /v1/files/{id}` (ou `?shred=false`): executa *Soft-Delete* (`status = DELETED`, `deleted_at = NOW()`). Arquivos `DELETED` não aparecem nas listagens nem podem ser baixados.
+   - `DELETE /v1/files/{id}?shred=true`: executa **Crypto-Shredding** — define `encrypted_dek = NULL` e `nonce_prefix = NULL` no PostgreSQL, deleta o objeto físico (`DeleteObject`) no Big Bucket da Cloud e marca `status = SHREDDED`, `deleted_at = NOW()`.
+4. **Expiração Automática de Arquivos (`expires_at`) no Worker:**
+   - O background worker identifica arquivos `SEALED` com `expires_at < NOW()` (e sem trava WORM ativa) e executa o shredding/limpeza automática no bucket e no banco (`status = EXPIRED`).
+
+#### 2.4.3. Contratos de API Entregues na J4
+- **`POST /v1/admin/clients/{client_id}/path-policies`**
+  - Cria ou atualiza uma política de prefixo (`path_prefix`, `upload_mode`, `max_file_size_bytes`, `allowed_mime_types`, `retention_days`, `default_ttl_seconds`).
+- **`GET /v1/admin/clients/{client_id}/path-policies`**
+  - Lista as políticas configuradas para o Big Bucket do cliente.
+- **`DELETE /v1/files/{file_id}?shred=false|true`**
+  - Executa Soft-Delete ou Crypto-Shredding respeitando a trava WORM (`423 Locked`).
+
+#### 2.4.4. Incremento de Banco de Dados da J4
+- Migration criando a tabela `client_path_policies`.
+
+#### 2.4.5. Critérios de Aceite (Definition of Done — J4)
+- [ ] Testes unitários e de integração do resolvedor *Longest-Prefix Match* (ex: políticas para `financeiro/` e `financeiro/critico/`, garantindo que um upload em `financeiro/critico/2026/contrato.pdf` aplique a política mais específica).
+- [ ] Teste comprovando rejeição de upload quando o arquivo real (detectado via *Magic Bytes*, ex: um executável ou texto renomeado para `.pdf`) viola o `allowed_mime_types` da pasta.
+- [ ] Testes de WORM (`retain_until` no futuro retornando `423 Locked`), Soft-Delete (`status = DELETED`) e Crypto-Shredding (`status = SHREDDED`, `encrypted_dek IS NULL`, `nonce_prefix IS NULL` e objeto removido do bucket).
+- [ ] Testes de autenticação JWT validando assinatura, `issuer`, `audience`, expiração e escopos.
+- [ ] Coleção Postman atualizada com cenários da J4.
+
+---
+
+### Jornada 5 (J5): Auditoria Imutável Hash-Chained, CLI `arkhosctl`, Observabilidade & OpenTofu IaC
+
+#### 2.5.1. Objetivo e Valor de Produto
+Fechar o ciclo de prontidão para produção (*Production Readiness*) e auditabilidade criptográfica. Ao final da J5, toda operação sensível do Arkhos gera um registro encadeado criptograficamente por cliente (`SHA-256` hash chain) verificável matematicamente via API ou CLI, operadores contam com o binário administrativo **`arkhosctl`** e endpoints de observabilidade, e a infraestrutura multi-cloud pode ser provisionada via **OpenTofu (`tofu`)**.
+
+#### 2.5.2. Escopo Funcional e Técnico da J5
+1. **Trilha de Auditoria Imutável Particionada por Cliente (`audit_logs`):**
+   - Cadeia criptográfica particionada por `chain_key` (`client_id::text` para operações de clientes, ou `'SYSTEM'` para operações administrativas), usando `pg_advisory_xact_lock(hashtext(chain_key))` na transação para garantir `seq_num` monotônico sem gargalo entre tenants diferentes.
+   - Cálculo determinístico: `entry_hash = SHA256(prev_hash || "|" || chain_key || "|" || seq_num || "|" || created_at_utc_nano || "|" || actor || "|" || action || "|" || resource_id || "|" || canonical_json(payload))`.
+   - Eventos auditados automaticamente: `CLIENT_CREATED`, `API_KEY_CREATED`, `PATH_POLICY_UPSERTED`, `FILE_UPLOADED`, `FILE_PRESIGNED`, `FILE_CONFIRMED`, `FILE_CORRUPTED`, `FILE_DOWNLOADED`, `FILE_DELETED`, `FILE_SHREDDED`, `FILE_EXPIRED`.
+2. **Verificação Matemática da Cadeia (`GET /v1/audit-logs?verify=true`):**
+   - Recalcula todos os hashes da cadeia do cliente desde `seq_num = 1` (`prev_hash = 64 zeros`) até o último evento e retorna `integrity_valid: true/false` (indicando o `broken_at_seq_num` caso qualquer linha tenha sido adulterada ou removida no banco).
+3. **CLI Administrativo `arkhosctl` (`src/cmd/arkhosctl` -> `dist/arkhosctl`):**
+   - Comandos para operadores:
+     - `arkhosctl client create / list`
+     - `arkhosctl apikey create`
+     - `arkhosctl policy set / list`
+     - `arkhosctl audit verify --client-id <uuid>`
+4. **Observabilidade & Health Probes:**
+   - Endpoints `GET /healthz` (liveness) e `GET /readyz` (readiness verificando conectividade com PostgreSQL) e logs estruturados JSON (`log/slog`) com redaction estrito de segredos.
+5. **Infraestrutura como Código com OpenTofu (`iac/tofu/`):**
+   - Módulos OpenTofu (`versions.tf`, `variables.tf`, `main.tf`, `outputs.tf`) para provisionamento reprodutível de Big Buckets e recursos base (AWS S3, GCP Cloud Storage, Azure Blob Storage) compatíveis com `tofu init` e `tofu validate`.
+
+#### 2.5.3. Contratos de API Entregues na J5
+- **`GET /v1/audit-logs?limit=100&verify=true`** (Para o cliente autenticado)
+- **`GET /v1/admin/audit-logs?chain_key=SYSTEM&verify=true`** (Para auditoria administrativa global)
+- **`GET /healthz`** e **`GET /readyz`**
+
+#### 2.5.4. Incremento de Banco de Dados da J5
+- Migration criando a tabela `audit_logs` com constraint `UNIQUE(chain_key, seq_num)`.
+
+#### 2.5.5. Critérios de Aceite (Definition of Done — J5)
+- [ ] Teste de concorrência disparando múltiplas operações paralelas para o mesmo cliente e para clientes distintos, provando que `seq_num` e `prev_hash -> entry_hash` permanecem 100% íntegros sem race condition.
+- [ ] Teste de detecção de fraude: alterar manualmente 1 byte do `payload` ou deletar 1 linha de `audit_logs` diretamente no PostgreSQL e comprovar que `GET /v1/audit-logs?verify=true` detecta a quebra exata da cadeia (`integrity_valid: false`).
+- [ ] Build limpo dos dois binários em `dist/arkhos` e `dist/arkhosctl`.
+- [ ] Validação dos módulos OpenTofu em `iac/tofu/` e coleção Postman completa cobrindo da J1 à J5.
+
+---
+
+## 3. Especificações Técnicas de Referência (Transversais às Jornadas)
+
+### 3.1. Layout Binário do Chunked AEAD (`AES-256-GCM`) & `HTTP Range`
+1. **Sem Header Binário no Objeto do Bucket:** O objeto salvo no Cloud Storage contém estritamente a sequência contígua de chunks criptografados (`[chunk_0][chunk_1]...[chunk_N]`). Os parâmetros (`encrypted_dek`, `chunk_size_bytes`, `nonce_prefix`) ficam exclusivamente no PostgreSQL.
+2. **Tamanho do Chunk:** Padrão de **`4 MB` (`4194304 bytes`)** de texto claro por chunk. Cada chunk criptografado ocupa `len(plaintext_chunk) + 16 bytes` (GCM Auth Tag), totalizando `4194320 bytes` para chunks cheios.
+3. **Estrutura Determinística do Nonce (12 bytes por Chunk):**
+   - `Bytes 0..6 (7 bytes)`: `nonce_prefix` aleatório gerado via `crypto/rand` por arquivo.
    - `Bytes 7..10 (4 bytes)`: `chunk_index` como `uint32` em **Big-Endian** (`0, 1, 2, ...`).
    - `Byte 11 (1 byte)`: `final_flag` (`0x00` para chunk intermediário; `0x01` obrigatoriamente no último chunk do arquivo).
-5. **Estrutura Exata do AAD (*Additional Authenticated Data* — 21 bytes):**
-   - Vincula criptograficamente cada chunk ao arquivo, à sua posição e ao marcador de fim de stream (impedindo ataques de truncamento, reordenação ou substituição de chunks entre arquivos):
+4. **Estrutura Exata do AAD (*Additional Authenticated Data* — 21 bytes):**
    ```text
    AAD (21 bytes) = file_id (16 bytes raw UUIDv7) || chunk_index (4 bytes uint32 Big-Endian) || final_flag (1 byte: 0x00 ou 0x01)
    ```
-6. **Cálculo Matemático para `HTTP Range Requests` (`Range: bytes=start-end`):**
-   - Dado `chunk_Plain = 4194304` e `chunk_Cipher = 4194320`:
-   - `first_chunk = start / chunk_Plain`
-   - `last_chunk = end / chunk_Plain`
-   - O Arkhos solicita ao Cloud Storage apenas o intervalo `cipher_start = first_chunk * chunk_Cipher` até `cipher_end = ((last_chunk + 1) * chunk_Cipher) - 1` (ajustado ao `size_stored_bytes`), descriptografa apenas os chunks `first_chunk..last_chunk` em stream, recorta os bytes exatos e retorna `206 Partial Content`.
-7. **Higiene de Memória:** Ao término de cada operação de upload ou download, os slices `plaintextDEK` e `plaintextKEK` devem ser zerados (`clear(buf)` / loop `buf[i] = 0`).
+5. **Fórmula de Offset para `HTTP Range` (`Range: bytes=start-end`):**
+   - `chunk_Plain = 4194304`, `chunk_Cipher = 4194320`
+   - `first_chunk = start / chunk_Plain`, `last_chunk = end / chunk_Plain`
+   - Intervalo buscado no bucket: `cipher_start = first_chunk * chunk_Cipher` até `cipher_end = min(size_stored_bytes - 1, ((last_chunk + 1) * chunk_Cipher) - 1)`.
 
-### 3.2. Interface Híbrida de KMS (`KMSProvider`)
+### 3.2. Interface `KMSProvider`
 
 ```go
 package kms
@@ -129,7 +268,7 @@ import "context"
 type ProviderType string
 
 const (
-    ProviderInternalMasterKey ProviderType = "INTERNAL_MASTER_KEY" // Padrão Dia 1
+    ProviderInternalMasterKey ProviderType = "INTERNAL_MASTER_KEY" // Padrão (J1)
     ProviderAWSKMS            ProviderType = "AWS_KMS"
     ProviderGCPKMS            ProviderType = "GCP_KMS"
     ProviderAzureKeyVault     ProviderType = "AZURE_KEYVAULT"
@@ -142,47 +281,11 @@ type KMSProvider interface {
 }
 ```
 
-- **Implementação `INTERNAL_MASTER_KEY`:**
-  1. Deriva uma chave de wrapping via `HKDF-SHA256` a partir da variável de ambiente `ARKHOS_MASTER_KEY` (32 bytes, codificados em hex ou base64) usando os 16 bytes do `client_id` como *salt/info*.
-  2. Criptografa a `KEK` do cliente (ou as credenciais `cloud_credentials_enc`) com `AES-256-GCM` passando `client_id` (16 bytes UUIDv7) como `AAD`.
-  3. Suporta versionamento de chave raiz (`v1`, `v2`) via `kms_key_ref` e cache em memória com TTL configurável.
-
 ---
 
-## 4. Multi-Tenancy ("Big Bucket"), Versionamento e Autenticação
+## 4. Modelo de Dados Completo (PostgreSQL — `UUIDv7`)
 
-### 4.1. O Conceito "Um Big Bucket por Cliente + Divisão Livre" e Versionamento Imutável
-1. **Cadastro do Cliente e Provisionamento do Big Bucket:**
-   - Cada cliente possui um `cloud_provider` (`AWS_S3`, `GCP_GCS`, `AZURE_BLOB`, `LOCAL_DISK`) e um `bucket_name`.
-   - O cadastro aceita credenciais dedicadas por cliente (`cloud_credentials`, que são criptografadas com `AES-256-GCM` via `INTERNAL_MASTER_KEY` e salvas em `cloud_credentials_enc`, suportando inclusive `endpoint_url` customizada para MinIO/Cloudflare R2/Azurite/fake-gcs-server) ou `NULL` para usar as credenciais padrão do ambiente/cluster.
-   - Se a flag `ensure_bucket: true` for enviada no cadastro do cliente, o Arkhos verifica/cria o bucket ou container automaticamente na Cloud via SDK.
-2. **Mapeamento de `logical_path` para `storage_object_key` e Versionamento:**
-   - O cliente informa qualquer caminho lógico válido (ex: `financeiro/2026/11/nf-123.pdf`).
-   - O Arkhos sanitiza o `logical_path` (rejeitando `..`, barras iniciais/duplicadas, caminhos vazios ou caracteres de controle).
-   - **Formato no Bucket:** `storage_object_key = "<logical_dir>/<file_id>_<sanitized_filename>"` (ou `"<file_id>_<sanitized_filename>"` se estiver na raiz).
-   - **Histórico Imutável de Versões:** Enviar um novo arquivo para um `logical_path` já existente para o mesmo `client_id` **não sobrescreve** o objeto anterior. O Arkhos cria um novo registro com um novo `file_id` (`UUIDv7`) e incrementa `version = MAX(version) + 1` para aquele `(client_id, logical_path)`.
-   - Na listagem `GET /v1/files?prefix=...`, o comportamento padrão retorna apenas a **última versão ativa (`SEALED`)** de cada `logical_path`. Passar `?include_versions=true` retorna todas as versões históricas.
-
-### 4.2. Precedência de Políticas por Pasta (`client_path_policies`)
-- Um cliente pode cadastrar políticas para prefixos específicos dentro do seu Big Bucket (ex: `financeiro/` e `financeiro/contratos-criticos/`).
-- **Regra de Precedência:** **Longest-Prefix Match** (a política cujo `path_prefix` normalizado for o prefixo mais longo/específico que casa com o `logical_path` do arquivo vence). Caso nenhuma política case, aplicam-se os padrões da tabela `clients`.
-
-### 4.3. Autenticação Dual de Clientes (API Key + JWT) e Autenticação Admin
-1. **Rotas Administrativas (`/v1/admin/*`) e CLI `arkhosctl`:**
-   - Protegidas por um **Admin Token estático de bootstrap** configurado via variável de ambiente `ARKHOS_ADMIN_TOKEN` (enviado via `Authorization: Bearer <ARKHOS_ADMIN_TOKEN>` e validado com `subtle.ConstantTimeCompare`).
-   - O binário CLI `arkhosctl` consome a API Admin (ou opera direto no banco para bootstrap/manutenção) para provisionar clientes, emitir API Keys e configurar path policies.
-2. **Rotas de Dados (`/v1/files/*` e `/v1/audit-logs`):**
-   - **API Key:** Header `Authorization: ApiKey ak_live_<slug>_<random>` (ou `Bearer ak_live_...`). Validada por hash `SHA-256` na tabela `client_api_keys`, verificando `scopes`, `allowed_path_prefixes` e `expires_at`/`revoked_at`.
-   - **JWT:** Header `Authorization: Bearer <jwt>`. Validado contra o `jwt_config` do cliente (`issuer`, `audience`, `jwks_uri` ou `hmac_secret_enc`).
-
----
-
-## 5. Modelo de Dados Consolidado (PostgreSQL)
-
-> [!IMPORTANT]
-> **Padrão Único de Identificadores:** Todas as chaves primárias (`id`) e chaves estrangeiras utilizam **`UUIDv7`** armazenado no tipo nativo `UUID` (16 bytes) do PostgreSQL, garantindo ordenação temporal nativa (índice B-Tree sem fragmentação) e representação de 16 bytes exatos para o `AAD` criptográfico.
-
-### 5.1. Tabela `clients`
+### 4.1. Tabela `clients` *(Introduzida na J1)*
 | Coluna | Tipo | Descrição |
 | :--- | :--- | :--- |
 | `id` | `UUID` (PK) | `UUIDv7` do cliente. |
@@ -197,11 +300,11 @@ type KMSProvider interface {
 | `kms_provider` | `VARCHAR(32)` | `INTERNAL_MASTER_KEY`, `AWS_KMS`, `GCP_KMS`, `AZURE_KEYVAULT`. |
 | `kms_key_ref` | `VARCHAR(255)` | Versão da chave interna (ex: `v1`) ou ARN/ID da chave no KMS externo. |
 | `encrypted_kek` | `BYTEA` | Chave `KEK` de 32 bytes exclusiva deste cliente envelopada pelo KMS (`AAD = client.id`). |
-| `jwt_config` | `JSONB NULL` | Configuração opcional de JWT (`issuer`, `jwks_uri`, `audience`, `secret`, `allowed_scopes`). |
-| `storage_quota_bytes` | `BIGINT NULL` | Quota máxima opcional do Big Bucket em bytes. |
+| `jwt_config` | `JSONB NULL` | Configuração opcional de JWT (`issuer`, `jwks_uri`, `audience`, `secret`, `allowed_scopes`) — ativada na J4. |
+| `storage_quota_bytes` | `BIGINT NULL` | Quota máxima opcional do Big Bucket em bytes — validada na J4. |
 | `created_at` / `updated_at` | `TIMESTAMPTZ` | Timestamps de controle. |
 
-### 5.2. Tabela `client_api_keys`
+### 4.2. Tabela `client_api_keys` *(Introduzida na J1)*
 | Coluna | Tipo | Descrição |
 | :--- | :--- | :--- |
 | `id` | `UUID` (PK) | `UUIDv7` da chave. |
@@ -214,23 +317,10 @@ type KMSProvider interface {
 | `expires_at` / `revoked_at` | `TIMESTAMPTZ NULL` | Controle de validade e revogação. |
 | `created_at` | `TIMESTAMPTZ` | Data de criação. |
 
-### 5.3. Tabela `client_path_policies`
+### 4.3. Tabela `files` *(Introduzida na J1 e evoluída nas J2–J4)*
 | Coluna | Tipo | Descrição |
 | :--- | :--- | :--- |
-| `id` | `UUID` (PK) | `UUIDv7` da política. |
-| `client_id` | `UUID` (FK -> `clients.id`) | Cliente dono da política (`UNIQUE(client_id, path_prefix)`). |
-| `path_prefix` | `VARCHAR(512)` | Prefixo normalizado (ex: `financeiro/contratos-criticos/`). |
-| `upload_mode` | `VARCHAR(32) NULL` | Força `STREAM_ENVELOPE` ou `PRESIGNED_CLOUD` neste prefixo. |
-| `max_file_size_bytes` | `BIGINT NULL` | Tamanho máximo permitido por arquivo neste prefixo. |
-| `allowed_mime_types` | `TEXT[] NULL` | Lista de MIME types autorizados (validados por Magic Bytes no stream ou `Stat` no presigned). |
-| `retention_days` | `INT NULL` | Se definido, aplica `retain_until = NOW() + retention_days` automaticamente (WORM). |
-| `default_ttl_seconds` | `INT NULL` | Se definido, aplica `expires_at = NOW() + default_ttl_seconds` automaticamente. |
-| `created_at` | `TIMESTAMPTZ` | Data de criação. |
-
-### 5.4. Tabela `files`
-| Coluna | Tipo | Descrição |
-| :--- | :--- | :--- |
-| `id` | `UUID` (PK) | `UUIDv7` do arquivo (usado como os 16 primeiros bytes do `AAD` no `STREAM_ENVELOPE`). |
+| `id` | `UUID` (PK) | `UUIDv7` do arquivo (16 primeiros bytes do `AAD` no `STREAM_ENVELOPE`). |
 | `client_id` | `UUID` (FK -> `clients.id`) | Cliente dono do arquivo. |
 | `logical_path` | `VARCHAR(1024)` | Caminho lógico sanitizado (ex: `juridico/2026/processo-123/anexo.pdf`). |
 | `storage_object_key` | `VARCHAR(1024)` | Chave física no Big Bucket: `<logical_dir>/<file_id>_<filename>`. |
@@ -249,12 +339,23 @@ type KMSProvider interface {
 | `nonce_prefix` | `BYTEA NULL` | Prefixo aleatório de 7 bytes do nonce. `NULL` para `PRESIGNED_CLOUD` ou após `SHREDDED`. |
 | `custom_metadata` | `JSONB` | Metadados arbitrários em JSON indexáveis via GIN. |
 | `retain_until` | `TIMESTAMPTZ NULL` | Trava WORM (*Write-Once-Read-Many*). Enquanto `retain_until > NOW()`, bloqueia qualquer `DELETE` com `423 Locked`. |
-| `expires_at` | `TIMESTAMPTZ NULL` | Data de expiração automática do arquivo (processada pelo Worker). |
+| `expires_at` | `TIMESTAMPTZ NULL` | Data de expiração automática do arquivo (processada pelo Worker na J4). |
 | `created_at` / `sealed_at` / `deleted_at` | `TIMESTAMPTZ NULL` | Timestamps de ciclo de vida. |
 
-### 5.5. Tabela `audit_logs` (Cadeia de Hashes Imutável Particionada por Cliente)
-Para evitar contenção global entre diferentes clientes em alta concorrência, a cadeia criptográfica é **particionada por `chain_key`** (`client_id::text` para eventos de clientes, ou `'SYSTEM'` para eventos administrativos globais), utilizando `pg_advisory_xact_lock(hashtext(chain_key))` dentro da transação de escrita:
+### 4.4. Tabela `client_path_policies` *(Introduzida na J4)*
+| Coluna | Tipo | Descrição |
+| :--- | :--- | :--- |
+| `id` | `UUID` (PK) | `UUIDv7` da política. |
+| `client_id` | `UUID` (FK -> `clients.id`) | Cliente dono da política (`UNIQUE(client_id, path_prefix)`). |
+| `path_prefix` | `VARCHAR(512)` | Prefixo normalizado (ex: `financeiro/contratos-criticos/`). |
+| `upload_mode` | `VARCHAR(32) NULL` | Força `STREAM_ENVELOPE` ou `PRESIGNED_CLOUD` neste prefixo. |
+| `max_file_size_bytes` | `BIGINT NULL` | Tamanho máximo permitido por arquivo neste prefixo. |
+| `allowed_mime_types` | `TEXT[] NULL` | Lista de MIME types autorizados. |
+| `retention_days` | `INT NULL` | Se definido, aplica `retain_until = NOW() + retention_days` automaticamente (WORM). |
+| `default_ttl_seconds` | `INT NULL` | Se definido, aplica `expires_at = NOW() + default_ttl_seconds` automaticamente. |
+| `created_at` | `TIMESTAMPTZ` | Data de criação. |
 
+### 4.5. Tabela `audit_logs` *(Introduzida na J5)*
 | Coluna | Tipo | Descrição |
 | :--- | :--- | :--- |
 | `id` | `UUID` (PK) | `UUIDv7` do evento de auditoria. |
@@ -263,7 +364,7 @@ Para evitar contenção global entre diferentes clientes em alta concorrência, 
 | `seq_num` | `BIGINT` | Número sequencial monotônico (`1, 2, 3...`) dentro da `chain_key` (`UNIQUE(chain_key, seq_num)`). |
 | `actor` | `VARCHAR(255)` | Identificador de quem executou a ação (ex: `apikey:<id>`, `jwt:<sub>`, `admin`, `worker:reconciler`). |
 | `action` | `VARCHAR(64)` | Ex: `CLIENT_CREATED`, `FILE_UPLOADED`, `FILE_PRESIGNED`, `FILE_CONFIRMED`, `FILE_DOWNLOADED`, `FILE_DELETED`, `FILE_SHREDDED`. |
-| `resource_id` | `UUID NULL` | ID do recurso afetado (ex: `file_id` ou `client_id`). |
+| `resource_id` | `UUID NULL` | ID do recurso afetado (`file_id` ou `client_id`). |
 | `payload` | `JSONB` | Dados canônicos do evento (`logical_path`, `version`, `sha256`, `status`, etc.). |
 | `ip_address` | `VARCHAR(64) NULL` | IP de origem da requisição. |
 | `prev_hash` | `CHAR(64)` | `entry_hash` do registro `seq_num - 1` da mesma `chain_key` (ou `64 zeros` para `seq_num = 1`). |
@@ -272,122 +373,16 @@ Para evitar contenção global entre diferentes clientes em alta concorrência, 
 
 ---
 
-## 6. Contratos da API Consolidados
-
-### 6.1. Administração (`/v1/admin/...`) — Autenticação via `ARKHOS_ADMIN_TOKEN`
-- **`POST /v1/admin/clients`**
-  - Cria um cliente, gera sua `KEK` de 256 bits envelopada pelo `KMSProvider`, criptografa `cloud_credentials` (se fornecidas) e, se `ensure_bucket: true`, garante a criação do Big Bucket na Cloud.
-- **`POST /v1/admin/clients/{client_id}/api-keys`**
-  - Gera uma nova API Key (`ak_live_<slug>_<random32>`), salva apenas seu hash `SHA-256` e retorna a chave em texto claro uma única vez no `201 Created`.
-- **`POST /v1/admin/clients/{client_id}/path-policies`**
-  - Cria ou atualiza políticas para um `path_prefix` específico dentro do Big Bucket do cliente.
-
-### 6.2. Operações de Arquivos (`/v1/files/...`) — Autenticação via API Key ou JWT do Cliente
-
-#### 1. Upload em Stream com Envelope Encryption (`STREAM_ENVELOPE`)
-- **`POST /v1/files/upload`**
-  - **Headers:**
-    - `Authorization: ApiKey <key>` ou `Bearer <jwt_or_key>`
-    - `X-Logical-Path: financeiro/2026/11/nota_fiscal_001.pdf` (Obrigatório)
-    - `X-File-Metadata: {"invoice_id": "9981", "supplier": "XPTO"}` (Opcional, JSON)
-    - `X-Retain-Days: 365` (Opcional, sobrescreve retenção se maior que a política do prefixo)
-  - **Body:** Stream binário (`application/octet-stream` ou `multipart/form-data`).
-  - **Comportamento:**
-    1. Valida permissão de escrita e resolve a `client_path_policy` (por *longest-prefix match*).
-    2. Lê os primeiros `512 bytes` do stream para detectar o MIME type real via *Magic Bytes* (`http.DetectContentType`) sem perder os bytes do stream.
-    3. Calcula a próxima `version` para `(client_id, logical_path)`, gera `file_id` (`UUIDv7`), `DEK` (32B) e `nonce_prefix` (7B).
-    4. Processa o stream em chunks de `4 MB`, calculando `SHA-256` do texto claro on-the-fly, criptografando cada chunk com `AES-256-GCM` (`AAD = file_id || chunk_idx || final_flag`) e enviando ao Big Bucket do cliente.
-    5. Persiste o registro com `status = SEALED` e grava evento no `audit_logs`.
-
-#### 2. Solicitar Upload Direto por URL Assinada (`PRESIGNED_CLOUD`)
-- **`POST /v1/files/presign-upload`**
-  - **Body:**
-    ```json
-    {
-      "logical_path": "midia/vistorias/2026/video_991.mp4",
-      "content_type": "video/mp4",
-      "size_bytes": 52428800,
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "ttl_seconds": 600,
-      "metadata": { "vistoria_id": "v_991" }
-    }
-    ```
-  - **Resposta (`201 Created`):**
-    ```json
-    {
-      "file_id": "019345a8-7c20-7000-8000-1a2b3c4d5e6f",
-      "version": 1,
-      "client_bucket": "arkhos-client-acme-prod",
-      "cloud_provider": "AZURE_BLOB",
-      "logical_path": "midia/vistorias/2026/video_991.mp4",
-      "upload_url": "https://arkhosacme.blob.core.windows.net/arkhos-client-acme-prod/midia/...?sv=2024-11-04&se=...",
-      "http_method": "PUT",
-      "required_headers": {
-        "Content-Type": "video/mp4",
-        "x-ms-blob-type": "BlockBlob"
-      },
-      "expires_at": "2026-11-19T22:00:00Z",
-      "confirm_url": "/v1/files/019345a8-7c20-7000-8000-1a2b3c4d5e6f/confirm"
-    }
-    ```
-
-#### 3. Confirmação do Upload Assinado
-- **`POST /v1/files/{file_id}/confirm`**
-  - Executa `Stat / HeadObject / GetProperties` no Big Bucket do cliente:
-    - Verifica se o objeto existe, se foi enviado dentro de `upload_expires_at` e se o `size_bytes` na Cloud é idêntico ao `size_plaintext_bytes` autorizado.
-    - Se válido: atualiza `status = SEALED`, `sealed_at = NOW()`, salva `cloud_etag` e grava no `audit_logs`.
-    - Se inválido (ex: tamanho divergente): deleta o objeto da Cloud imediatamente, marca `status = CORRUPTED`, grava no `audit_logs` e retorna `422 Unprocessable Entity`.
-
-#### 4. Download Autenticado e Download via URL Assinada (`presign-download`)
-- **`GET /v1/files/{file_id}`** — Retorna os metadados do arquivo (se `status == PENDING_UPLOAD`, executa *Lazy Check* na Cloud antes de responder).
-- **`GET /v1/files/{file_id}/content`** — Faz o stream do arquivo autenticado via API Key/JWT (suporta `Range: bytes=start-end` com status `206 Partial Content`).
-- **`POST /v1/files/{file_id}/presign-download`**
-  - Recebe `{ "ttl_seconds": 300, "disposition": " inline | attachment " }`.
-  - **Comportamento por Modo:**
-    - Se o arquivo for **`PRESIGNED_CLOUD`**: gera e retorna a URL assinada nativa de leitura (`GET`) direto da Cloud (AWS S3, GCP GCS ou Azure Blob).
-    - Se o arquivo for **`STREAM_ENVELOPE`**: gera uma URL temporária apontando para o próprio Arkhos (`GET /v1/files/{file_id}/download?token=<hmac_token>`) onde `<hmac_token>` é um token **stateless assinado via `HMAC-SHA256`** contendo `file_id`, `client_id`, `expires_at` e `disposition`.
-- **`GET /v1/files/{file_id}/download?token=<hmac_token>`**
-  - Endpoint público (sem header `Authorization`) que valida a assinatura `HMAC-SHA256` e a expiração do token em tempo constante, busca os chunks no bucket, descriptografa em stream ($O(1)$ RAM, suportando `Range` requests) e entrega o arquivo original ao navegador/cliente.
-
-#### 5. Listagem por Pasta/Prefixo, Soft-Delete, Crypto-Shredding e Auditoria
-- **`GET /v1/files?prefix=financeiro/2026/11/&include_versions=false`**
-  - Lista arquivos do cliente filtrando por prefixo de `logical_path` e filtros opcionais de `custom_metadata`. Por padrão (`include_versions=false`), retorna apenas a versão `SEALED` mais recente de cada `logical_path`.
-- **`DELETE /v1/files/{file_id}?shred=false|true`**
-  - **Verificação WORM:** Se `retain_until != NULL && retain_until > NOW()`, rejeita imediatamente com **`423 Locked`**.
-  - **Modo Padrão (`?shred=false` ou omitido):** Executa *Soft-Delete* (`status = DELETED`, `deleted_at = NOW()`), mantendo o registro e os bytes para eventual auditoria/recuperação.
-  - **Modo Crypto-Shredding (`?shred=true`):** Define `encrypted_dek = NULL` e `nonce_prefix = NULL` no PostgreSQL (destruição criptográfica irreversível), remove o objeto físico (`DeleteObject`) do Big Bucket na Cloud e define `status = SHREDDED`, `deleted_at = NOW()`.
-- **`GET /v1/audit-logs?verify=true`**
-  - Lista a trilha de auditoria do cliente autenticado e, quando `verify=true`, recalcula e atesta a integridade criptográfica de toda a cadeia `prev_hash -> entry_hash` daquele cliente.
-
----
-
-## 7. Padrões de Engenharia e Estrutura de Diretórios (`arkhos`)
-
-> [!IMPORTANT]
-> **100% English Codebase (Invariante de Código):** Todo o código-fonte em Go, nomes de pacotes, tipos, funções, variáveis, comentários, logs estruturados (`slog`), mensagens de erro HTTP/internas, migrations SQL, testes e arquivos de IaC (`docker-compose.yml`, scripts) **devem ser escritos estritamente em inglês**.
+## 5. Estrutura de Diretórios do Repositório (`arkhos`)
 
 ```text
 arkhos/
 ├── AGENTS.md            # Guia de engenharia e regras arquiteturais
-├── docs/                # Documentação de arquitetura, análise de mercado e PRD
+├── docs/                # Documentação de arquitetura, análise de mercado, PRD e Coleção Postman
 │   ├── ANALISE_MERCADO_E_ARQUITETURA.md
-│   └── PRD.md
-├── iac/                 # Infraestrutura como Código (Docker Compose com Postgres, MinIO, Azurite, fake-gcs-server)
+│   ├── PRD.md
+│   └── arkhos.postman_collection.json
+├── iac/                 # Infraestrutura como Código (OpenTofu em iac/tofu/ e Docker Compose local)
 ├── src/                 # Código-fonte da aplicação Go (go.mod, cmd/arkhos, cmd/arkhosctl, internal/, pkg/, migrations/)
 └── dist/                # Artefatos compilados (binários dist/arkhos e dist/arkhosctl)
 ```
-
----
-
-## 8. Roadmap de Implementação (Fases)
-
-- **Fase 1 — Fundação (`src/` & `iac/`), Modelo de Dados & Motor Criptográfico:**
-  - Setup do módulo Go em `src/go.mod` (`github.com/zarathon/arkhos`) e `iac/docker-compose.yml` (PostgreSQL, MinIO, Azurite e fake-gcs-server).
-  - Migrations SQL (`clients`, `client_api_keys`, `client_path_policies`, `files`, `audit_logs`) usando `UUIDv7`.
-  - Motor de **Chunked Envelope Encryption (`AES-256-GCM`)** em stream ($O(1)$ RAM, chunks de 4 MB, AAD de 21 bytes, suporte a `HTTP Range`) + `KMSProvider` (`INTERNAL_MASTER_KEY` via `HKDF-SHA256`) + Tokens `HMAC-SHA256` para download.
-- **Fase 2 — Adaptadores Multi-Cloud (`storage.Provider`):**
-  - Implementação completa e testes para **AWS S3**, **Google Cloud Storage**, **Azure Blob Storage** e **Local Disk** (streaming upload/download com Range, `EnsureBucket`, `Stat`, `Delete`, `GeneratePresignedUpload` com `required_headers` e `GeneratePresignedDownload`).
-- **Fase 3 — Domínio, Repositórios, Auditoria Hash-Chained & Autenticação:**
-  - Camada `repository` com `pgx`, encadeamento `audit_logs` particionado por cliente com advisory lock, resolução de `client_path_policies` por *longest-prefix match*, middleware de Admin Token e Auth Dual (API Key + JWT).
-- **Fase 4 — API HTTP REST, Reconciler Worker, CLI `arkhosctl` & Coleção Postman:**
-  - Handlers HTTP completos, Worker de reconciliação de `PENDING_UPLOAD` e expiração (`expires_at`), CLI `arkhosctl`, compilação dos binários em `dist/arkhos` e `dist/arkhosctl`, testes de integração multi-cloud e coleção Postman.

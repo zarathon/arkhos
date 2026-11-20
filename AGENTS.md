@@ -25,7 +25,7 @@ arkhos/
 │   └── ANALISE_MERCADO_E_ARQUITETURA.md
 ├── iac/                 # Infraestrutura como Código e Ambiente Local
 │   ├── docker-compose.yml (PostgreSQL, MinIO/S3, fake-gcs-server, Azurite)
-│   └── ...              # Scripts de bootstrap de buckets, Terraform, K8s, Dockerfiles
+│   └── ...              # Scripts de bootstrap de buckets, OpenTofu (tofu), K8s, Dockerfiles
 ├── src/                 # Código-fonte exclusivo da aplicação Go (Módulo Go: github.com/zarathon/arkhos)
 │   ├── go.mod / go.sum
 │   ├── cmd/
@@ -109,7 +109,7 @@ Quando o agente coordenador delegar tarefas para subagentes (ou workers paralelo
 
 | Papel do Subagente | Escopo de Diretórios | Responsabilidade Principal |
 | :--- | :--- | :--- |
-| **Infra & DB Agent** | `iac/`, `src/migrations/`, `src/internal/config/` | `docker-compose.yml` (Postgres, MinIO, Azurite, fake-gcs-server), migrations SQL e setup de ambiente. |
+| **Infra & DB Agent** | `iac/`, `src/migrations/`, `src/internal/config/` | `docker-compose.yml` (Postgres, MinIO, Azurite, fake-gcs-server), OpenTofu (`tofu`), migrations SQL e setup de ambiente. |
 | **Crypto & KMS Agent** | `src/internal/crypto/`, `src/internal/kms/` | Motor de stream `AES-256-GCM` chunked, cálculo de `SHA-256` on-the-fly, cálculo de offsets para `HTTP Range`, e `KMSProvider` (`INTERNAL_MASTER_KEY` + cache). |
 | **Multi-Cloud Storage Agent** | `src/internal/storage/` | Interface `StorageProvider` e adaptadores para **AWS S3**, **GCP Cloud Storage**, **Azure Blob Storage** e **Local Disk** (incluindo Pre-signed URLs e `Stat/Head`). |
 | **Domain, Repo & Auth Agent** | `src/internal/domain/`, `src/internal/repository/`, `src/internal/auth/` | Entidades, queries PostgreSQL (`pgx`), cadastro de clientes, autenticação Dual (API Key + JWT), e Audit Log hash-chained. |
