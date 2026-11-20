@@ -8,7 +8,9 @@ Este documento é a **fonte de verdade operacional** para qualquer agente princi
 
 O **`arkhos`** (**Arkhos**) é um microserviço backend open-source em **Go (Golang)** que centraliza, protege e abstrai o armazenamento de arquivos multi-cloud com Envelope Encryption e URLs assinadas.
 - **Documentação de Referência Obrigatória:**
-  - [docs/PRD.md](file:///Users/zarathon/Devel/arkhos/docs/PRD.md) — Requisitos funcionais, contratos de API, esquema do PostgreSQL, delta entre clouds e roadmap.
+  - [docs/PRD.md](file:///Users/zarathon/Devel/arkhos/docs/PRD.md) — Requisitos funcionais orientados pelas 5 Jornadas Evolutivas, contratos de API, esquema do PostgreSQL e delta entre clouds.
+  - [docs/PLANO_IMPLEMENTACAO.md](file:///Users/zarathon/Devel/arkhos/docs/PLANO_IMPLEMENTACAO.md) — Plano executável passo a passo por jornada, tarefas TDD, ondas de paralelismo e Definition of Done (DoD).
+  - [docs/GLOSSARIO.md](file:///Users/zarathon/Devel/arkhos/docs/GLOSSARIO.md) — Glossário didático de conceitos arquiteturais e dicionário completo de siglas para contribuidores Open Source.
   - [docs/ANALISE_MERCADO_E_ARQUITETURA.md](file:///Users/zarathon/Devel/arkhos/docs/ANALISE_MERCADO_E_ARQUITETURA.md) — Referências de criptografia, padrões de engenharia e benchmarks do mercado.
 
 ---
