@@ -1,0 +1,22 @@
+# Binaries and build artifacts
+dist/*
+!dist/.gitkeep
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Environment and secrets
+.env
+.env.*
+*.pem
+*.key
+
+# IDE and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
