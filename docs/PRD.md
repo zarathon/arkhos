@@ -378,8 +378,10 @@ type KMSProvider interface {
 ```text
 arkhos/
 ├── AGENTS.md            # Guia de engenharia e regras arquiteturais
-├── docs/                # Documentação de arquitetura, análise de mercado, PRD e Coleção Postman
+├── docs/                # Documentação de arquitetura, análise de mercado, PRD, Plano, Glossário e Postman
 │   ├── ANALISE_MERCADO_E_ARQUITETURA.md
+│   ├── GLOSSARIO.md
+│   ├── PLANO_IMPLEMENTACAO.md
 │   ├── PRD.md
 │   └── arkhos.postman_collection.json
 ├── iac/                 # Infraestrutura como Código (OpenTofu em iac/tofu/ e Docker Compose local)
