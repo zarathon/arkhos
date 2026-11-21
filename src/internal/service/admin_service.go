@@ -1,0 +1,278 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/zarathon/arkhos/internal/auth"
+	"github.com/zarathon/arkhos/internal/crypto"
+	"github.com/zarathon/arkhos/internal/domain"
+	"github.com/zarathon/arkhos/internal/kms"
+	"github.com/zarathon/arkhos/internal/storage"
+)
+
+// ClientStore defines persistence operations required by AdminService for clients.
+type ClientStore interface {
+	Create(ctx context.Context, client *domain.Client) error
+	GetByID(ctx context.Context, id uuid.UUID) (*domain.Client, error)
+}
+
+// APIKeyStore defines persistence operations required by AdminService for API keys.
+type APIKeyStore interface {
+	Create(ctx context.Context, key *domain.APIKey) error
+}
+
+// CreateClientInput holds request parameters for onboarding a new tenant client.
+type CreateClientInput struct {
+	Slug              string
+	Name              string
+	CloudProvider     domain.CloudProvider
+	BucketName        string
+	CloudRegion       string
+	CloudCredentials  map[string]any
+	EnsureBucket      bool
+	DefaultUploadMode domain.UploadMode
+	KMSProvider       domain.KMSProviderType
+	KMSKeyRef         string
+	JWTConfig         *domain.JWTConfig
+	StorageQuotaBytes *int64
+}
+
+// CreateAPIKeyInput holds request parameters for issuing a client API key.
+type CreateAPIKeyInput struct {
+	ClientID            uuid.UUID
+	Name                string
+	Scopes              []string
+	AllowedPathPrefixes []string
+	ExpiresAt           *time.Time
+}
+
+// IssuedAPIKey wraps the persisted APIKey entity with its one-time plaintext secret.
+type IssuedAPIKey struct {
+	*domain.APIKey
+	PlaintextKey string `json:"api_key"`
+}
+
+// AdminService orchestrates client onboarding and credential management.
+type AdminService struct {
+	clients        ClientStore
+	apiKeys        APIKeyStore
+	kmsProvider    kms.KMSProvider
+	storageFactory *storage.Factory
+}
+
+// NewAdminService constructs an AdminService.
+func NewAdminService(
+	clients ClientStore,
+	apiKeys APIKeyStore,
+	kmsProvider kms.KMSProvider,
+	storageFactory *storage.Factory,
+) *AdminService {
+	return &AdminService{
+		clients:        clients,
+		apiKeys:        apiKeys,
+		kmsProvider:    kmsProvider,
+		storageFactory: storageFactory,
+	}
+}
+
+// CreateClient validates input, generates and wraps a 32-byte KEK, optionally ensures the bucket, and persists the client.
+func (s *AdminService) CreateClient(ctx context.Context, in CreateClientInput) (*domain.Client, error) {
+	slug := strings.TrimSpace(in.Slug)
+	if err := domain.ValidateSlug(slug); err != nil {
+		return nil, err
+	}
+
+	name := strings.TrimSpace(in.Name)
+	if name == "" || len(name) > 255 {
+		return nil, fmt.Errorf("service: client name is required and must be <= 255 chars: %w", domain.ErrInvalidInput)
+	}
+
+	if !in.CloudProvider.IsValid() {
+		return nil, fmt.Errorf("service: invalid cloud_provider %q: %w", in.CloudProvider, domain.ErrInvalidInput)
+	}
+	if in.CloudProvider != domain.CloudProviderLocalDisk && in.CloudProvider != domain.CloudProviderAWSS3 {
+		return nil, fmt.Errorf("service: cloud_provider %q is not supported in Journey 1: %w", in.CloudProvider, domain.ErrInvalidInput)
+	}
+
+	bucketName := strings.TrimSpace(in.BucketName)
+	if bucketName == "" || len(bucketName) > 255 {
+		return nil, fmt.Errorf("service: bucket_name is required: %w", domain.ErrInvalidInput)
+	}
+
+	uploadMode := in.DefaultUploadMode
+	if uploadMode == "" {
+		uploadMode = domain.UploadModeStreamEnvelope
+	}
+	if !uploadMode.IsValid() {
+		return nil, fmt.Errorf("service: invalid default_upload_mode %q: %w", uploadMode, domain.ErrInvalidInput)
+	}
+
+	kmsProv := in.KMSProvider
+	if kmsProv == "" {
+		kmsProv = domain.KMSProviderInternalMasterKey
+	}
+	if !kmsProv.IsValid() || kmsProv != domain.KMSProviderInternalMasterKey {
+		return nil, fmt.Errorf("service: invalid kms_provider %q: %w", kmsProv, domain.ErrInvalidInput)
+	}
+
+	keyRef := strings.TrimSpace(in.KMSKeyRef)
+	if keyRef == "" {
+		keyRef = "v1"
+	}
+
+	if in.StorageQuotaBytes != nil && *in.StorageQuotaBytes < 0 {
+		return nil, fmt.Errorf("service: storage_quota_bytes must be non-negative: %w", domain.ErrInvalidInput)
+	}
+
+	clientID, err := uuid.NewV7()
+	if err != nil {
+		return nil, fmt.Errorf("service: generate client UUIDv7: %w", err)
+	}
+
+	plaintextKEK, err := crypto.GenerateDEK()
+	if err != nil {
+		return nil, fmt.Errorf("service: generate client KEK: %w", err)
+	}
+	defer crypto.ZeroBytes(plaintextKEK)
+
+	encryptedKEK, err := s.kmsProvider.WrapKEK(ctx, keyRef, plaintextKEK, clientID[:])
+	if err != nil {
+		return nil, fmt.Errorf("service: wrap client KEK: %w", err)
+	}
+
+	var credsJSON []byte
+	var credsEnc []byte
+	if len(in.CloudCredentials) > 0 {
+		rawCreds, err := json.Marshal(in.CloudCredentials)
+		if err != nil {
+			return nil, fmt.Errorf("service: invalid cloud_credentials: %w", domain.ErrInvalidInput)
+		}
+		credsJSON = rawCreds
+		defer crypto.ZeroBytes(credsJSON)
+
+		wrappedCreds, err := s.kmsProvider.WrapKEK(ctx, keyRef, credsJSON, clientID[:])
+		if err != nil {
+			return nil, fmt.Errorf("service: encrypt cloud_credentials: %w", err)
+		}
+		credsEnc = wrappedCreds
+	}
+
+	client := &domain.Client{
+		ID:                  clientID,
+		Slug:                slug,
+		Name:                name,
+		Status:              domain.ClientStatusActive,
+		CloudProvider:       in.CloudProvider,
+		BucketName:          bucketName,
+		CloudRegion:         strings.TrimSpace(in.CloudRegion),
+		CloudCredentialsEnc: credsEnc,
+		DefaultUploadMode:   uploadMode,
+		KMSProvider:         kmsProv,
+		KMSKeyRef:           keyRef,
+		EncryptedKEK:        encryptedKEK,
+		JWTConfig:           in.JWTConfig,
+		StorageQuotaBytes:   in.StorageQuotaBytes,
+	}
+
+	// Validate storage provider config and optionally ensure bucket before DB insert.
+	prov, err := s.storageFactory.ProviderForClient(ctx, client, credsJSON)
+	if err != nil {
+		return nil, err
+	}
+	if in.EnsureBucket {
+		if err := prov.EnsureBucket(ctx, client.BucketName); err != nil {
+			return nil, fmt.Errorf("service: ensure bucket %q: %w", client.BucketName, err)
+		}
+	}
+
+	if err := s.clients.Create(ctx, client); err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+// CreateAPIKey issues a new API key for an existing client.
+func (s *AdminService) CreateAPIKey(ctx context.Context, in CreateAPIKeyInput) (*IssuedAPIKey, error) {
+	if in.ClientID == uuid.Nil {
+		return nil, fmt.Errorf("service: client_id is required: %w", domain.ErrInvalidInput)
+	}
+
+	name := strings.TrimSpace(in.Name)
+	if name == "" || len(name) > 100 {
+		return nil, fmt.Errorf("service: api key name is required and must be <= 100 chars: %w", domain.ErrInvalidInput)
+	}
+
+	if len(in.Scopes) == 0 {
+		return nil, fmt.Errorf("service: at least one scope is required: %w", domain.ErrInvalidInput)
+	}
+	validScopes := map[string]bool{
+		domain.ScopeFilesRead:       true,
+		domain.ScopeFilesWrite:      true,
+		domain.ScopeFilesDelete:     true,
+		domain.ScopePresignUpload:   true,
+		domain.ScopePresignDownload: true,
+		domain.ScopeAuditRead:       true,
+	}
+	scopes := make([]string, 0, len(in.Scopes))
+	for _, sc := range in.Scopes {
+		trimmed := strings.TrimSpace(sc)
+		if !validScopes[trimmed] {
+			return nil, fmt.Errorf("service: invalid scope %q: %w", sc, domain.ErrInvalidInput)
+		}
+		scopes = append(scopes, trimmed)
+	}
+
+	prefixes := in.AllowedPathPrefixes
+	if len(prefixes) == 0 {
+		prefixes = []string{"*"}
+	}
+	cleanPrefixes := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		tp := strings.TrimSpace(p)
+		if tp == "" {
+			return nil, fmt.Errorf("service: empty allowed_path_prefix: %w", domain.ErrInvalidInput)
+		}
+		cleanPrefixes = append(cleanPrefixes, tp)
+	}
+
+	client, err := s.clients.GetByID(ctx, in.ClientID)
+	if err != nil {
+		return nil, err
+	}
+
+	plaintextKey, keyPrefix, keyHash, err := auth.GenerateAPIKey(client.Slug)
+	if err != nil {
+		return nil, err
+	}
+
+	keyID, err := uuid.NewV7()
+	if err != nil {
+		return nil, fmt.Errorf("service: generate api key UUIDv7: %w", err)
+	}
+
+	apiKey := &domain.APIKey{
+		ID:                  keyID,
+		ClientID:            client.ID,
+		Name:                name,
+		KeyPrefix:           keyPrefix,
+		KeyHash:             keyHash,
+		Scopes:              scopes,
+		AllowedPathPrefixes: cleanPrefixes,
+		ExpiresAt:           in.ExpiresAt,
+	}
+
+	if err := s.apiKeys.Create(ctx, apiKey); err != nil {
+		return nil, err
+	}
+
+	return &IssuedAPIKey{
+		APIKey:       apiKey,
+		PlaintextKey: plaintextKey,
+	}, nil
+}

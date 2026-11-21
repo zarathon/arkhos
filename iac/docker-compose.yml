@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${ARKHOS_POSTGRES_USER:-arkhos}
+      POSTGRES_PASSWORD: ${ARKHOS_POSTGRES_PASSWORD:-arkhos}
+      POSTGRES_DB: ${ARKHOS_POSTGRES_DB:-arkhos}
+    ports:
+      - "${ARKHOS_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - arkhos_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - arkhos_net
+
+  minio:
+    # Upstream minio/minio images were removed from public Docker Hub/Quay registries;
+    # pgsty/minio is a drop-in open-source community build with identical S3 API & CLI.
+    image: pgsty/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${ARKHOS_MINIO_ROOT_USER:-arkhosminio}
+      MINIO_ROOT_PASSWORD: ${ARKHOS_MINIO_ROOT_PASSWORD:-arkhosminiosecret}
+    ports:
+      - "${ARKHOS_MINIO_API_PORT:-9000}:9000"
+      - "${ARKHOS_MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - arkhos_minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - arkhos_net
+
+volumes:
+  arkhos_postgres_data:
+  arkhos_minio_data:
+
+networks:
+  arkhos_net:
+    driver: bridge

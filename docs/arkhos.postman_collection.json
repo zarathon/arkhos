@@ -1,0 +1,173 @@
+{
+  "info": {
+    "_postman_id": "019345a8-7c20-7000-8000-000000000001",
+    "name": "Arkhos API — Journey 1 (STREAM_ENVELOPE)",
+    "description": "End-to-end collection for Arkhos Journey 1: Client Onboarding, API Key Issuance, O(1) RAM Chunked AES-256-GCM Upload Stream, and Decrypted Download Stream.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8080",
+      "type": "string"
+    },
+    {
+      "key": "admin_token",
+      "value": "arkhos-dev-admin-token",
+      "type": "string"
+    },
+    {
+      "key": "client_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "api_key",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "file_id",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Admin — Onboard Client (POST /v1/admin/clients)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"slug\": \"acme-corp\",\n  \"name\": \"Acme Corporation\",\n  \"cloud_provider\": \"AWS_S3\",\n  \"bucket_name\": \"arkhos-acme-prod\",\n  \"cloud_region\": \"us-east-1\",\n  \"cloud_credentials\": {\n    \"access_key_id\": \"arkhosminio\",\n    \"secret_access_key\": \"arkhosminiosecret\",\n    \"endpoint_url\": \"http://127.0.0.1:9000\",\n    \"use_path_style\": true\n  },\n  \"ensure_bucket\": true,\n  \"default_upload_mode\": \"STREAM_ENVELOPE\",\n  \"kms_provider\": \"INTERNAL_MASTER_KEY\",\n  \"kms_key_ref\": \"v1\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/admin/clients",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "clients"
+          ]
+        }
+      }
+    },
+    {
+      "name": "2. Admin — Issue Client API Key (POST /v1/admin/clients/{client_id}/api-keys)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Production Ingest & Reader\",\n  \"scopes\": [\n    \"files:read\",\n    \"files:write\"\n  ],\n  \"allowed_path_prefixes\": [\n    \"*\"\n  ]\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/admin/clients/{{client_id}}/api-keys",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "clients",
+            "{{client_id}}",
+            "api-keys"
+          ]
+        }
+      }
+    },
+    {
+      "name": "3. Files — Upload Encrypted Stream (POST /v1/files/upload)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "ApiKey {{api_key}}",
+            "type": "text"
+          },
+          {
+            "key": "X-Logical-Path",
+            "value": "financeiro/2026/11/nota_fiscal_001.pdf",
+            "type": "text"
+          },
+          {
+            "key": "X-File-Metadata",
+            "value": "{\"invoice_id\":\"9981\",\"supplier\":\"XPTO\"}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/octet-stream",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "%PDF-1.7\n% Sample Invoice Content\n"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/files/upload",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "v1",
+            "files",
+            "upload"
+          ]
+        }
+      }
+    },
+    {
+      "name": "4. Files — Download Decrypted Stream (GET /v1/files/{file_id}/content)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "ApiKey {{api_key}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/v1/files/{{file_id}}/content",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "v1",
+            "files",
+            "{{file_id}}",
+            "content"
+          ]
+        }
+      }
+    }
+  ]
+}
