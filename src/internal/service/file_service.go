@@ -97,6 +97,7 @@ type FileService struct {
 	reconciler     PendingUploadReconciler
 	kmsProvider    kms.KMSProvider
 	storageFactory *storage.Factory
+	audit          AuditRecorder
 	now            func() time.Time
 }
 
@@ -112,6 +113,12 @@ func NewFileService(
 		storageFactory: storageFactory,
 		now:            time.Now,
 	}
+}
+
+// WithAuditRecorder attaches an immutable hash-chained audit recorder to FileService.
+func (s *FileService) WithAuditRecorder(recorder AuditRecorder) *FileService {
+	s.audit = recorder
+	return s
 }
 
 // WithDownloadAuth attaches a ClientReader and DownloadTokenManager for stateless HMAC download links.
@@ -263,6 +270,17 @@ func (s *FileService) UploadStream(ctx context.Context, in UploadInput) (*domain
 		_ = prov.Delete(context.Background(), in.Client.BucketName, objectKey)
 		return nil, createErr
 	}
+
+	clientIDCopy := in.Client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, in.Client.ID.String(), &clientIDCopy, in.Principal.Actor, domain.AuditActionFileUploaded, &fileIDCopy, map[string]any{
+		"logical_path":         file.LogicalPath,
+		"version":              file.Version,
+		"mime_type":            file.MimeType,
+		"size_plaintext_bytes": file.SizePlaintextBytes,
+		"sha256_plaintext":     file.SHA256Plaintext,
+		"upload_mode":          string(file.UploadMode),
+	})
 
 	return file, nil
 }
@@ -554,7 +572,20 @@ func (s *FileService) PrepareRangeDownload(
 		return nil, fmt.Errorf("service: file status %s is not downloadable: %w", file.Status, domain.ErrConflict)
 	}
 
-	return s.openPreparedDownload(ctx, client, file, "", byteRange)
+	prep, err := s.openPreparedDownload(ctx, client, file, "", byteRange)
+	if err != nil {
+		return prep, err
+	}
+
+	clientIDCopy := client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, principal.Actor, domain.AuditActionFileDownloaded, &fileIDCopy, map[string]any{
+		"logical_path":  file.LogicalPath,
+		"version":       file.Version,
+		"range_request": prep.IsRange,
+	})
+
+	return prep, nil
 }
 
 // PrepareTokenDownload verifies a stateless HMAC download token and opens the full or range decrypted stream.
@@ -595,7 +626,20 @@ func (s *FileService) PrepareTokenDownload(
 		return nil, fmt.Errorf("service: file status %s is not downloadable: %w", file.Status, domain.ErrConflict)
 	}
 
-	return s.openPreparedDownload(ctx, client, file, disposition, byteRange)
+	prep, err := s.openPreparedDownload(ctx, client, file, disposition, byteRange)
+	if err != nil {
+		return prep, err
+	}
+
+	clientIDCopy := client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "token:hmac", domain.AuditActionFileDownloaded, &fileIDCopy, map[string]any{
+		"logical_path":  file.LogicalPath,
+		"version":       file.Version,
+		"range_request": prep.IsRange,
+	})
+
+	return prep, nil
 }
 
 func (s *FileService) openPreparedDownload(

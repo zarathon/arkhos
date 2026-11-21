@@ -64,6 +64,7 @@ type AdminService struct {
 	apiKeys        APIKeyStore
 	kmsProvider    kms.KMSProvider
 	storageFactory *storage.Factory
+	audit          AuditRecorder
 }
 
 // NewAdminService constructs an AdminService.
@@ -79,6 +80,12 @@ func NewAdminService(
 		kmsProvider:    kmsProvider,
 		storageFactory: storageFactory,
 	}
+}
+
+// WithAuditRecorder attaches an immutable hash-chained audit recorder to AdminService.
+func (s *AdminService) WithAuditRecorder(recorder AuditRecorder) *AdminService {
+	s.audit = recorder
+	return s
 }
 
 // CreateClient validates input, generates and wraps a 32-byte KEK, optionally ensures the bucket, and persists the client.
@@ -191,6 +198,17 @@ func (s *AdminService) CreateClient(ctx context.Context, in CreateClientInput) (
 	if err := s.clients.Create(ctx, client); err != nil {
 		return nil, err
 	}
+
+	clientCreatedPayload := map[string]any{
+		"slug":                client.Slug,
+		"cloud_provider":      string(client.CloudProvider),
+		"bucket_name":         client.BucketName,
+		"default_upload_mode": string(client.DefaultUploadMode),
+	}
+	clientIDCopy := client.ID
+	RecordAuditEvent(ctx, s.audit, domain.SystemChainKey, &clientIDCopy, "admin", domain.AuditActionClientCreated, &clientIDCopy, clientCreatedPayload)
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "admin", domain.AuditActionClientCreated, &clientIDCopy, clientCreatedPayload)
+
 	return client, nil
 }
 
@@ -267,6 +285,15 @@ func (s *AdminService) CreateAPIKey(ctx context.Context, in CreateAPIKeyInput) (
 	if err := s.apiKeys.Create(ctx, apiKey); err != nil {
 		return nil, err
 	}
+
+	clientIDCopy := client.ID
+	keyIDCopy := apiKey.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "admin", domain.AuditActionAPIKeyCreated, &keyIDCopy, map[string]any{
+		"name":                  apiKey.Name,
+		"key_prefix":            apiKey.KeyPrefix,
+		"scopes":                apiKey.Scopes,
+		"allowed_path_prefixes": apiKey.AllowedPathPrefixes,
+	})
 
 	return &IssuedAPIKey{
 		APIKey:       apiKey,
