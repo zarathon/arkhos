@@ -76,9 +76,16 @@ func main() {
 
 	adminAuth := auth.NewAdminAuthenticator(cfg.AdminToken)
 	apiKeyAuth := auth.NewAPIKeyAuthenticator(apiKeyRepo)
+	tokenSigner, err := auth.NewDownloadTokenSigner(cfg.MasterKey)
+	if err != nil {
+		logger.Error("failed initializing download token signer", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer tokenSigner.Close()
 
 	adminSvc := service.NewAdminService(clientRepo, apiKeyRepo, cachedKMS, storageFactory)
-	fileSvc := service.NewFileService(fileRepo, cachedKMS, storageFactory)
+	fileSvc := service.NewFileService(fileRepo, cachedKMS, storageFactory).
+		WithDownloadAuth(clientRepo, tokenSigner)
 
 	adminHandler := api.NewAdminHandler(adminSvc, logger)
 	fileHandler := api.NewFileHandler(fileSvc, logger)

@@ -59,4 +59,23 @@ func TestEmbeddedMigrationsContainCoreSchema(t *testing.T) {
 	if !(idxFiles < idxKeys && idxKeys < idxClients) {
 		t.Errorf("%s must drop tables in reverse dependency order (files -> client_api_keys -> clients)", downFile)
 	}
+
+	const j2Up = "000002_indexes_versioning_metadata.up.sql"
+	const j2Down = "000002_indexes_versioning_metadata.down.sql"
+	if !found[j2Up] || !found[j2Down] {
+		t.Fatalf("missing Journey 2 migration files (%s / %s)", j2Up, j2Down)
+	}
+	j2UpBytes, err := fs.ReadFile(migrations.FS, j2Up)
+	if err != nil {
+		t.Fatalf("read %s: %v", j2Up, err)
+	}
+	for _, want := range []string{
+		"(client_id, logical_path, version DESC)",
+		"varchar_pattern_ops",
+		"idx_files_custom_metadata_gin",
+	} {
+		if !strings.Contains(string(j2UpBytes), want) {
+			t.Errorf("%s missing expected index DDL fragment %q", j2Up, want)
+		}
+	}
 }

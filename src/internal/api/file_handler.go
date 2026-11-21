@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,7 +18,7 @@ import (
 	"github.com/zarathon/arkhos/internal/service"
 )
 
-// FileHandler handles data-plane file upload and download endpoints.
+// FileHandler handles data-plane file upload, metadata, listing, range download, and presigned download endpoints.
 type FileHandler struct {
 	svc    *service.FileService
 	logger *slog.Logger
@@ -83,6 +84,7 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		slog.String("file_id", file.ID.String()),
 		slog.String("client_id", client.ID.String()),
 		slog.String("logical_path", file.LogicalPath),
+		slog.Int("version", file.Version),
 		slog.Int64("size_plaintext_bytes", file.SizePlaintextBytes),
 		slog.Int64("size_stored_bytes", file.SizeStoredBytes),
 	)
@@ -90,10 +92,158 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, file)
 }
 
-// DownloadContent handles GET /v1/files/{file_id}/content in O(1) RAM streaming mode.
-// To ensure single-chunk tamper or truncation errors return a clean 500 JSON error before
-// committing HTTP 200 headers—while still aborting mid-stream if a later chunk in a multi-chunk
-// file is tampered—it buffers at most the first chunk before flushing HTTP 200 headers.
+// GetMetadata handles GET /v1/files/{file_id}.
+func (h *FileHandler) GetMetadata(w http.ResponseWriter, r *http.Request) {
+	principal, okP := auth.PrincipalFromContext(r.Context())
+	client, okC := auth.ClientFromContext(r.Context())
+	if !okP || !okC {
+		writeDomainError(w, domain.ErrUnauthorized)
+		return
+	}
+
+	fileID, err := uuid.Parse(r.PathValue("file_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_FILE_ID", "file_id must be a valid UUID")
+		return
+	}
+
+	file, err := h.svc.GetFileMetadata(r.Context(), client, principal, fileID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, file)
+}
+
+// ListFiles handles GET /v1/files.
+func (h *FileHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
+	principal, okP := auth.PrincipalFromContext(r.Context())
+	client, okC := auth.ClientFromContext(r.Context())
+	if !okP || !okC {
+		writeDomainError(w, domain.ErrUnauthorized)
+		return
+	}
+
+	q := r.URL.Query()
+	prefix := q.Get("prefix")
+	cursor := q.Get("cursor")
+
+	includeVersions := false
+	if rawInc := strings.TrimSpace(q.Get("include_versions")); rawInc != "" {
+		parsedBool, err := strconv.ParseBool(rawInc)
+		if err != nil {
+			writeDomainError(w, domain.ErrInvalidInput)
+			return
+		}
+		includeVersions = parsedBool
+	}
+
+	limit := 50
+	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+		parsedLim, err := strconv.Atoi(rawLim)
+		if err != nil || parsedLim <= 0 {
+			writeDomainError(w, domain.ErrInvalidInput)
+			return
+		}
+		limit = parsedLim
+	}
+
+	metaFilter := map[string]string{}
+	for k, vals := range q {
+		if strings.HasPrefix(k, "metadata.") {
+			metaKey := strings.TrimPrefix(k, "metadata.")
+			if metaKey == "" {
+				writeDomainError(w, domain.ErrInvalidInput)
+				return
+			}
+			if len(vals) > 0 {
+				metaFilter[metaKey] = vals[0]
+			}
+		}
+	}
+
+	out, err := h.svc.ListFiles(r.Context(), service.ListFilesInput{
+		Client:          client,
+		Principal:       principal,
+		Prefix:          prefix,
+		IncludeVersions: includeVersions,
+		MetadataFilter:  metaFilter,
+		Limit:           limit,
+		Cursor:          cursor,
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, out)
+}
+
+type presignDownloadRequest struct {
+	TTLSeconds  *int   `json:"ttl_seconds"`
+	Disposition string `json:"disposition"`
+}
+
+// PresignDownload handles POST /v1/files/{file_id}/presign-download.
+func (h *FileHandler) PresignDownload(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+
+	principal, okP := auth.PrincipalFromContext(r.Context())
+	client, okC := auth.ClientFromContext(r.Context())
+	if !okP || !okC {
+		writeDomainError(w, domain.ErrUnauthorized)
+		return
+	}
+
+	fileID, err := uuid.Parse(r.PathValue("file_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_FILE_ID", "file_id must be a valid UUID")
+		return
+	}
+
+	ttlSeconds := 0
+	disposition := ""
+	if r.Body != nil {
+		rawBody, readErr := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+		if readErr != nil {
+			writeDomainError(w, domain.ErrInvalidInput)
+			return
+		}
+		if len(bytes.TrimSpace(rawBody)) > 0 {
+			var req presignDownloadRequest
+			if err := json.Unmarshal(rawBody, &req); err != nil {
+				writeDomainError(w, domain.ErrInvalidInput)
+				return
+			}
+			if req.TTLSeconds != nil {
+				if *req.TTLSeconds <= 0 {
+					writeDomainError(w, domain.ErrInvalidInput)
+					return
+				}
+				ttlSeconds = *req.TTLSeconds
+			}
+			disposition = req.Disposition
+		}
+	}
+
+	out, err := h.svc.PresignDownload(r.Context(), service.PresignDownloadInput{
+		Client:      client,
+		Principal:   principal,
+		FileID:      fileID,
+		TTLSeconds:  ttlSeconds,
+		Disposition: disposition,
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, out)
+}
+
+// DownloadContent handles GET /v1/files/{file_id}/content in O(1) RAM streaming mode,
+// supporting both full downloads (200 OK) and HTTP Range requests (206 Partial Content / 416).
 func (h *FileHandler) DownloadContent(w http.ResponseWriter, r *http.Request) {
 	principal, okP := auth.PrincipalFromContext(r.Context())
 	client, okC := auth.ClientFromContext(r.Context())
@@ -102,15 +252,29 @@ func (h *FileHandler) DownloadContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawFileID := r.PathValue("file_id")
-	fileID, err := uuid.Parse(rawFileID)
+	fileID, err := uuid.Parse(r.PathValue("file_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_FILE_ID", "file_id must be a valid UUID")
 		return
 	}
 
-	prep, err := h.svc.PrepareDownload(r.Context(), client, principal, fileID)
+	byteRange, rangeInvalid := parseHTTPRangeHeader(r.Header.Get("Range"))
+	if rangeInvalid {
+		meta, metaErr := h.svc.GetFileMetadata(r.Context(), client, principal, fileID)
+		if metaErr != nil {
+			writeDomainError(w, metaErr)
+			return
+		}
+		writeRangeNotSatisfiable(w, meta.SizePlaintextBytes)
+		return
+	}
+
+	prep, err := h.svc.PrepareRangeDownload(r.Context(), client, principal, fileID, byteRange)
 	if err != nil {
+		if errors.Is(err, domain.ErrRangeNotSatisfiable) && prep != nil && prep.File != nil {
+			writeRangeNotSatisfiable(w, prep.File.SizePlaintextBytes)
+			return
+		}
 		h.logger.WarnContext(r.Context(), "file download prepare failed",
 			slog.String("client_id", client.ID.String()),
 			slog.String("file_id", fileID.String()),
@@ -119,60 +283,165 @@ func (h *FileHandler) DownloadContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.streamPreparedDownload(w, r, prep, client.ID)
+}
+
+// DownloadWithToken handles public GET /v1/files/{file_id}/download?token=<hmac_token>
+// with full and HTTP Range support.
+func (h *FileHandler) DownloadWithToken(w http.ResponseWriter, r *http.Request) {
+	fileID, err := uuid.Parse(r.PathValue("file_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_FILE_ID", "file_id must be a valid UUID")
+		return
+	}
+
+	token := r.URL.Query().Get("token")
+	byteRange, rangeInvalid := parseHTTPRangeHeader(r.Header.Get("Range"))
+	if rangeInvalid {
+		// Verify token and file first so unauthenticated probes cannot leak file sizes on invalid tokens.
+		prep, prepErr := h.svc.PrepareTokenDownload(r.Context(), fileID, token, nil)
+		if prepErr != nil {
+			writeDomainError(w, prepErr)
+			return
+		}
+		_ = prep.Close()
+		writeRangeNotSatisfiable(w, prep.File.SizePlaintextBytes)
+		return
+	}
+
+	prep, err := h.svc.PrepareTokenDownload(r.Context(), fileID, token, byteRange)
+	if err != nil {
+		if errors.Is(err, domain.ErrRangeNotSatisfiable) && prep != nil && prep.File != nil {
+			writeRangeNotSatisfiable(w, prep.File.SizePlaintextBytes)
+			return
+		}
+		writeDomainError(w, err)
+		return
+	}
+
+	h.streamPreparedDownload(w, r, prep, prep.File.ClientID)
+}
+
+func (h *FileHandler) streamPreparedDownload(w http.ResponseWriter, r *http.Request, prep *service.PreparedDownload, clientID uuid.UUID) {
 	etag := prep.File.CloudETag
 	if etag == "" {
 		etag = prep.File.SHA256Plaintext
 	}
 
+	statusCode := http.StatusOK
+	contentRange := ""
+	if prep.IsRange {
+		statusCode = http.StatusPartialContent
+		contentRange = fmt.Sprintf("bytes %d-%d/%d", prep.RangeStart, prep.RangeEnd, prep.File.SizePlaintextBytes)
+	}
+
+	contentDisposition := ""
+	if prep.Disposition != "" {
+		contentDisposition = fmt.Sprintf("%s; filename=%q", prep.Disposition, prep.File.OriginalFilename)
+	}
+
 	sw := &deferredHeaderStreamWriter{
-		w:             w,
-		contentType:   prep.File.MimeType,
-		contentLength: prep.File.SizePlaintextBytes,
-		etag:          etag,
-		threshold:     domain.DefaultChunkSizeBytes,
+		w:                  w,
+		statusCode:         statusCode,
+		contentType:        prep.File.MimeType,
+		contentLength:      prep.ContentLength(),
+		contentRange:       contentRange,
+		contentDisposition: contentDisposition,
+		etag:               etag,
+		threshold:          domain.DefaultChunkSizeBytes,
 	}
 
 	if err := prep.StreamTo(r.Context(), sw); err != nil {
 		h.logger.ErrorContext(r.Context(), "file download stream decryption failed",
-			slog.String("client_id", client.ID.String()),
-			slog.String("file_id", fileID.String()),
+			slog.String("client_id", clientID.String()),
+			slog.String("file_id", prep.File.ID.String()),
 		)
 		if !sw.headersSent {
 			writeDomainError(w, err)
 			return
 		}
-		// Headers and first chunk(s) were already flushed on a multi-chunk stream;
-		// panic with http.ErrAbortHandler so net/http abruptly resets the connection
-		// and the client sees an incomplete stream / read error rather than a clean 200 EOF.
 		panic(http.ErrAbortHandler)
 	}
 
 	if err := sw.Finish(); err != nil {
 		h.logger.WarnContext(r.Context(), "file download client write failed",
-			slog.String("file_id", fileID.String()),
+			slog.String("file_id", prep.File.ID.String()),
 		)
 		return
 	}
 
 	h.logger.InfoContext(r.Context(), "file downloaded",
 		slog.String("file_id", prep.File.ID.String()),
-		slog.String("client_id", client.ID.String()),
-		slog.Int64("size_plaintext_bytes", prep.File.SizePlaintextBytes),
+		slog.String("client_id", clientID.String()),
+		slog.Int64("size_plaintext_bytes", prep.ContentLength()),
+		slog.Bool("range_request", prep.IsRange),
 	)
 }
 
+func writeRangeNotSatisfiable(w http.ResponseWriter, totalSize int64) {
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", totalSize))
+	writeDomainError(w, domain.ErrRangeNotSatisfiable)
+}
+
+// parseHTTPRangeHeader parses "Range: bytes=start-end" or "Range: bytes=start-".
+// Returns (nil, false) when rawHeader is empty.
+// Returns (nil, true) when rawHeader is present but syntactically invalid or unsatisfiable.
+func parseHTTPRangeHeader(rawHeader string) (*service.ByteRangeRequest, bool) {
+	trimmed := strings.TrimSpace(rawHeader)
+	if trimmed == "" {
+		return nil, false
+	}
+	if !strings.HasPrefix(trimmed, "bytes=") {
+		return nil, true
+	}
+	spec := strings.TrimSpace(strings.TrimPrefix(trimmed, "bytes="))
+	if spec == "" || strings.Contains(spec, ",") {
+		return nil, true
+	}
+	startStr, endStr, ok := strings.Cut(spec, "-")
+	if !ok {
+		return nil, true
+	}
+	startStr = strings.TrimSpace(startStr)
+	endStr = strings.TrimSpace(endStr)
+	if startStr == "" {
+		return nil, true
+	}
+	start, err := strconv.ParseInt(startStr, 10, 64)
+	if err != nil || start < 0 {
+		return nil, true
+	}
+	if endStr == "" {
+		return &service.ByteRangeRequest{
+			Start:  start,
+			HasEnd: false,
+		}, false
+	}
+	end, err := strconv.ParseInt(endStr, 10, 64)
+	if err != nil || end < start {
+		return nil, true
+	}
+	return &service.ByteRangeRequest{
+		Start:  start,
+		End:    end,
+		HasEnd: true,
+	}, false
+}
+
 // deferredHeaderStreamWriter buffers up to threshold (1 chunk = 4 MB) in memory before
-// committing HTTP 200 headers. For single-chunk files, any GCM auth failure returns a clean
-// 500 JSON error envelope. For multi-chunk files (> 4 MB), once chunk 0 succeeds and chunk 1
-// begins writing (or exceeds threshold), headers are committed and chunks stream directly to w.
+// committing HTTP 200/206 headers.
 type deferredHeaderStreamWriter struct {
-	w             http.ResponseWriter
-	contentType   string
-	contentLength int64
-	etag          string
-	threshold     int
-	buf           bytes.Buffer
-	headersSent   bool
+	w                  http.ResponseWriter
+	statusCode         int
+	contentType        string
+	contentLength      int64
+	contentRange       string
+	contentDisposition string
+	etag               string
+	threshold          int
+	buf                bytes.Buffer
+	headersSent        bool
 }
 
 func (d *deferredHeaderStreamWriter) Write(p []byte) (int, error) {
@@ -211,12 +480,23 @@ func (d *deferredHeaderStreamWriter) commitHeadersAndFlushBuffer() error {
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
+	status := d.statusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
+	d.w.Header().Set("Accept-Ranges", "bytes")
 	d.w.Header().Set("Content-Type", ct)
 	d.w.Header().Set("Content-Length", strconv.FormatInt(d.contentLength, 10))
+	if d.contentRange != "" {
+		d.w.Header().Set("Content-Range", d.contentRange)
+	}
+	if d.contentDisposition != "" {
+		d.w.Header().Set("Content-Disposition", d.contentDisposition)
+	}
 	if d.etag != "" {
 		d.w.Header().Set("ETag", fmt.Sprintf("%q", strings.Trim(d.etag, `"`)))
 	}
-	d.w.WriteHeader(http.StatusOK)
+	d.w.WriteHeader(status)
 
 	if d.buf.Len() > 0 {
 		_, err := io.Copy(d.w, &d.buf)
