@@ -42,9 +42,45 @@ services:
     networks:
       - arkhos_net
 
+  fake-gcs-server:
+    image: fsouza/fake-gcs-server:latest
+    restart: unless-stopped
+    command: ["-scheme", "http", "-port", "4443", "-external-url", "http://127.0.0.1:4443"]
+    ports:
+      - "${ARKHOS_GCS_PORT:-4443}:4443"
+    volumes:
+      - arkhos_gcs_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4443/storage/v1/b"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - arkhos_net
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    restart: unless-stopped
+    command: ["azurite-blob", "--blobHost", "0.0.0.0", "--blobPort", "10000", "--location", "/data", "--skipApiVersionCheck"]
+    ports:
+      - "${ARKHOS_AZURITE_BLOB_PORT:-10000}:10000"
+    volumes:
+      - arkhos_azurite_data:/data
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "10000"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - arkhos_net
+
 volumes:
   arkhos_postgres_data:
   arkhos_minio_data:
+  arkhos_gcs_data:
+  arkhos_azurite_data:
 
 networks:
   arkhos_net:

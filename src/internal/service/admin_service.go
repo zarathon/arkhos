@@ -96,9 +96,6 @@ func (s *AdminService) CreateClient(ctx context.Context, in CreateClientInput) (
 	if !in.CloudProvider.IsValid() {
 		return nil, fmt.Errorf("service: invalid cloud_provider %q: %w", in.CloudProvider, domain.ErrInvalidInput)
 	}
-	if in.CloudProvider != domain.CloudProviderLocalDisk && in.CloudProvider != domain.CloudProviderAWSS3 {
-		return nil, fmt.Errorf("service: cloud_provider %q is not supported in Journey 1: %w", in.CloudProvider, domain.ErrInvalidInput)
-	}
 
 	bucketName := strings.TrimSpace(in.BucketName)
 	if bucketName == "" || len(bucketName) > 255 {

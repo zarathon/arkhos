@@ -46,10 +46,14 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "resource not found")
 	case errors.Is(err, domain.ErrConflict):
 		writeError(w, http.StatusConflict, "CONFLICT", "resource conflict")
+	case errors.Is(err, domain.ErrUnprocessable):
+		writeError(w, http.StatusUnprocessableEntity, "UNPROCESSABLE_ENTITY", "upload validation or policy check failed")
 	case errors.Is(err, domain.ErrCorrupted):
 		writeError(w, http.StatusInternalServerError, "CORRUPTED_DATA", "cryptographic integrity check failed")
 	case errors.Is(err, domain.ErrNotSupported):
 		writeError(w, http.StatusBadRequest, "NOT_SUPPORTED", "operation or provider not supported")
+	case errors.Is(err, domain.ErrRangeNotSatisfiable):
+		writeError(w, http.StatusRequestedRangeNotSatisfiable, "RANGE_NOT_SATISFIABLE", "requested byte range is not satisfiable")
 	default:
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "internal server error")
 	}

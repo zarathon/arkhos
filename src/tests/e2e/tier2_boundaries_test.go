@@ -553,7 +553,7 @@ func TestT2_F3_UploadLargeMultiChunk10_5MB(t *testing.T) {
 	}
 }
 
-func TestT2_F3_UploadDuplicateLogicalPathConflict(t *testing.T) {
+func TestT2_F3_UploadDuplicateLogicalPathCreatesNewVersion(t *testing.T) {
 	env := setupSharedTarget(t)
 	client := createLocalClient(t, env, "t2-dup-path")
 	key := issueFullAccessKey(t, env, client.ID)
@@ -564,16 +564,22 @@ func TestT2_F3_UploadDuplicateLogicalPathConflict(t *testing.T) {
 		t.Fatalf("expected version 1, got %d", first.Version)
 	}
 
-	secondPayload := []byte("duplicate upload attempt")
-	st, body := uploadFileRaw(t, env.HTTP, env.BaseURL, "ApiKey "+key.APIKey, "a/b.txt", "", bytes.NewReader(secondPayload), int64(len(secondPayload)))
-	if st != http.StatusConflict {
-		t.Fatalf("expected 409 Conflict on duplicate logical_path, got %d (%s)", st, string(body))
+	secondPayload := []byte("second version content")
+	second := uploadFile(t, env, key.APIKey, "a/b.txt", secondPayload, "")
+	if second.Version != 2 {
+		t.Fatalf("expected version 2 on duplicate logical_path, got %d", second.Version)
 	}
-	parseErrorEnvelope(t, body)
+	if second.ID == first.ID {
+		t.Fatalf("expected distinct file IDs for v1 and v2")
+	}
 
-	_, downloaded := downloadFile(t, env, key.APIKey, first.ID)
-	if !bytes.Equal(downloaded, firstPayload) {
-		t.Fatalf("original file was altered after duplicate upload conflict")
+	_, downloadedV1 := downloadFile(t, env, key.APIKey, first.ID)
+	if !bytes.Equal(downloadedV1, firstPayload) {
+		t.Fatalf("original v1 file was altered after v2 upload")
+	}
+	_, downloadedV2 := downloadFile(t, env, key.APIKey, second.ID)
+	if !bytes.Equal(downloadedV2, secondPayload) {
+		t.Fatalf("v2 file content mismatch")
 	}
 }
 

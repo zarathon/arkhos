@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "019345a8-7c20-7000-8000-000000000001",
-    "name": "Arkhos API — Journey 1 (STREAM_ENVELOPE)",
-    "description": "End-to-end collection for Arkhos Journey 1: Client Onboarding, API Key Issuance, O(1) RAM Chunked AES-256-GCM Upload Stream, and Decrypted Download Stream.",
+    "name": "Arkhos API — Journeys 1, 2 & 3 (STREAM_ENVELOPE & PRESIGNED_CLOUD)",
+    "description": "End-to-end Postman collection for Arkhos Journeys 1, 2, and 3: Multi-Cloud Client Onboarding (LOCAL_DISK, AWS_S3, GCP_GCS, AZURE_BLOB), API Key Issuance, O(1) RAM Chunked AES-256-GCM Upload/Download, Immutable Versioning, Prefix & Metadata Listing, HTTP Range (206 Partial Content), Stateless HMAC Temporary Download Links, Multi-Cloud Presigned Uploads (/presign-upload), and Deadline/Size Confirmation (/confirm).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -30,6 +30,11 @@
       "key": "file_id",
       "value": "",
       "type": "string"
+    },
+    {
+      "key": "download_token",
+      "value": "",
+      "type": "string"
     }
   ],
   "item": [
@@ -55,14 +60,8 @@
         },
         "url": {
           "raw": "{{base_url}}/v1/admin/clients",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "v1",
-            "admin",
-            "clients"
-          ]
+          "host": ["{{base_url}}"],
+          "path": ["v1", "admin", "clients"]
         }
       }
     },
@@ -84,25 +83,17 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"name\": \"Production Ingest & Reader\",\n  \"scopes\": [\n    \"files:read\",\n    \"files:write\"\n  ],\n  \"allowed_path_prefixes\": [\n    \"*\"\n  ]\n}"
+          "raw": "{\n  \"name\": \"Production Ingest & Reader\",\n  \"scopes\": [\n    \"files:read\",\n    \"files:write\",\n    \"presign:upload\",\n    \"presign:download\"\n  ],\n  \"allowed_path_prefixes\": [\n    \"*\"\n  ]\n}"
         },
         "url": {
           "raw": "{{base_url}}/v1/admin/clients/{{client_id}}/api-keys",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "v1",
-            "admin",
-            "clients",
-            "{{client_id}}",
-            "api-keys"
-          ]
+          "host": ["{{base_url}}"],
+          "path": ["v1", "admin", "clients", "{{client_id}}", "api-keys"]
         }
       }
     },
     {
-      "name": "3. Files — Upload Encrypted Stream (POST /v1/files/upload)",
+      "name": "3. Files (J1/J2) — Upload Encrypted Stream (POST /v1/files/upload)",
       "request": {
         "method": "POST",
         "header": [
@@ -133,19 +124,13 @@
         },
         "url": {
           "raw": "{{base_url}}/v1/files/upload",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "v1",
-            "files",
-            "upload"
-          ]
+          "host": ["{{base_url}}"],
+          "path": ["v1", "files", "upload"]
         }
       }
     },
     {
-      "name": "4. Files — Download Decrypted Stream (GET /v1/files/{file_id}/content)",
+      "name": "4. Files (J2) — Get File Metadata & Lazy Reconcile (GET /v1/files/{file_id})",
       "request": {
         "method": "GET",
         "header": [
@@ -156,16 +141,144 @@
           }
         ],
         "url": {
-          "raw": "{{base_url}}/v1/files/{{file_id}}/content",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "v1",
-            "files",
-            "{{file_id}}",
-            "content"
+          "raw": "{{base_url}}/v1/files/{{file_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "files", "{{file_id}}"]
+        }
+      }
+    },
+    {
+      "name": "5. Files (J2) — List Files by Prefix & Metadata (GET /v1/files)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "ApiKey {{api_key}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/v1/files?prefix=financeiro/2026/&include_versions=false&limit=50&metadata.supplier=XPTO",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "files"],
+          "query": [
+            {"key": "prefix", "value": "financeiro/2026/"},
+            {"key": "include_versions", "value": "false"},
+            {"key": "limit", "value": "50"},
+            {"key": "metadata.supplier", "value": "XPTO"}
           ]
+        }
+      }
+    },
+    {
+      "name": "6. Files (J1/J2) — Download Full or HTTP Range Content (GET /v1/files/{file_id}/content)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "ApiKey {{api_key}}",
+            "type": "text"
+          },
+          {
+            "key": "Range",
+            "value": "bytes=0-15",
+            "type": "text",
+            "disabled": true
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/v1/files/{{file_id}}/content",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "files", "{{file_id}}", "content"]
+        }
+      }
+    },
+    {
+      "name": "7. Files (J2/J3) — Generate Presigned Download Link (POST /v1/files/{file_id}/presign-download)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "ApiKey {{api_key}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"ttl_seconds\": 300,\n  \"disposition\": \"inline\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/files/{{file_id}}/presign-download",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "files", "{{file_id}}", "presign-download"]
+        }
+      }
+    },
+    {
+      "name": "8. Files (J2) — Public Download via Stateless HMAC Token (GET /v1/files/{file_id}/download)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/v1/files/{{file_id}}/download?token={{download_token}}",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "files", "{{file_id}}", "download"],
+          "query": [
+            {"key": "token", "value": "{{download_token}}"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "9. Files (J3) — Request Presigned Cloud Upload (POST /v1/files/presign-upload)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "ApiKey {{api_key}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"logical_path\": \"midia/vistorias/2026/video_991.mp4\",\n  \"content_type\": \"video/mp4\",\n  \"size_bytes\": 1024,\n  \"ttl_seconds\": 600,\n  \"metadata\": {\n    \"vistoria_id\": \"v_991\"\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/files/presign-upload",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "files", "presign-upload"]
+        }
+      }
+    },
+    {
+      "name": "10. Files (J3) — Confirm Presigned Cloud Upload (POST /v1/files/{file_id}/confirm)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "ApiKey {{api_key}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/v1/files/{{file_id}}/confirm",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "files", "{{file_id}}", "confirm"]
         }
       }
     }

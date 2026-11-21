@@ -25,11 +25,20 @@ func TestFactoryValidationAndProviderDispatch(t *testing.T) {
 		t.Fatalf("ProviderForClient(UNKNOWN) = %v, want ErrInvalidInput", err)
 	}
 
-	for _, unsupported := range []domain.CloudProvider{domain.CloudProviderGCPGCS, domain.CloudProviderAzureBlob} {
-		_, err := factory.ProviderForClient(ctx, &domain.Client{CloudProvider: unsupported}, nil)
-		if !errors.Is(err, domain.ErrNotSupported) {
-			t.Fatalf("ProviderForClient(%s) = %v, want ErrNotSupported", unsupported, err)
-		}
+	gcsProv, err := factory.ProviderForClient(ctx, &domain.Client{
+		CloudProvider: domain.CloudProviderGCPGCS,
+		BucketName:    "gcs-bucket",
+	}, []byte(`{"endpoint_url":"http://127.0.0.1:4443","project_id":"demo"}`))
+	if err != nil || gcsProv == nil {
+		t.Fatalf("ProviderForClient(GCP_GCS): %v", err)
+	}
+
+	azProv, err := factory.ProviderForClient(ctx, &domain.Client{
+		CloudProvider: domain.CloudProviderAzureBlob,
+		BucketName:    "az-container",
+	}, []byte(`{"endpoint_url":"http://127.0.0.1:10000"}`))
+	if err != nil || azProv == nil {
+		t.Fatalf("ProviderForClient(AZURE_BLOB): %v", err)
 	}
 
 	localProv, err := factory.ProviderForClient(ctx, &domain.Client{
