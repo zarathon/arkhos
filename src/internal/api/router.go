@@ -7,7 +7,7 @@ import (
 	"github.com/zarathon/arkhos/internal/auth"
 )
 
-// NewRouter wires all Journey 1 and Journey 2 HTTP endpoints and authentication middlewares.
+// NewRouter wires all Journey 1, Journey 2, and Journey 3 HTTP endpoints and authentication middlewares.
 func NewRouter(
 	adminAuth *auth.AdminAuthenticator,
 	apiKeyAuth *auth.APIKeyAuthenticator,
@@ -45,6 +45,8 @@ func NewRouter(
 	mux.Handle("POST /v1/admin/clients/{client_id}/api-keys", requireAdmin(http.HandlerFunc(adminHandler.CreateAPIKey)))
 
 	mux.Handle("POST /v1/files/upload", requireClientAuth(fileHandler.Upload))
+	mux.Handle("POST /v1/files/presign-upload", requireClientAuth(fileHandler.PresignUpload))
+	mux.Handle("POST /v1/files/{file_id}/confirm", requireClientAuth(fileHandler.ConfirmUpload))
 	mux.Handle("GET /v1/files", requireClientAuth(fileHandler.ListFiles))
 	mux.Handle("GET /v1/files/{file_id}", requireClientAuth(fileHandler.GetMetadata))
 	mux.Handle("GET /v1/files/{file_id}/content", requireClientAuth(fileHandler.DownloadContent))

@@ -17,7 +17,7 @@ import (
 	"github.com/zarathon/arkhos/internal/storage"
 )
 
-func TestNewS3ProviderValidationAndPresignStubs(t *testing.T) {
+func TestNewS3ProviderValidationAndPresign(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
@@ -31,7 +31,7 @@ func TestNewS3ProviderValidationAndPresignStubs(t *testing.T) {
 		Region:          "us-east-1",
 		AccessKeyID:     "test-key",
 		SecretAccessKey: "test-secret",
-		EndpointURL:     "http://127.0.0.1:1",
+		EndpointURL:     "http://127.0.0.1:9000",
 		UsePathStyle:    true,
 	})
 	if err != nil {
@@ -57,11 +57,56 @@ func TestNewS3ProviderValidationAndPresignStubs(t *testing.T) {
 		t.Fatalf("GetStream length < -1 = %v, want ErrInvalidInput", err)
 	}
 
-	if _, err := p.GeneratePresignedUpload(ctx, "b", "k", "application/octet-stream", 10, time.Minute); !errors.Is(err, domain.ErrNotSupported) {
-		t.Fatalf("GeneratePresignedUpload = %v, want ErrNotSupported", err)
+	// Presign input validation
+	if _, err := p.GeneratePresignedUpload(ctx, "", "k", "text/plain", 10, time.Minute); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("GeneratePresignedUpload empty bucket = %v, want ErrInvalidInput", err)
 	}
-	if _, err := p.GeneratePresignedDownload(ctx, "b", "k", time.Minute); !errors.Is(err, domain.ErrNotSupported) {
-		t.Fatalf("GeneratePresignedDownload = %v, want ErrNotSupported", err)
+	if _, err := p.GeneratePresignedUpload(ctx, "b", "", "text/plain", 10, time.Minute); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("GeneratePresignedUpload empty key = %v, want ErrInvalidInput", err)
+	}
+	if _, err := p.GeneratePresignedUpload(ctx, "b", "k", "text/plain", -1, time.Minute); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("GeneratePresignedUpload negative size = %v, want ErrInvalidInput", err)
+	}
+	if _, err := p.GeneratePresignedUpload(ctx, "b", "k", "text/plain", 10, 0); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("GeneratePresignedUpload zero ttl = %v, want ErrInvalidInput", err)
+	}
+
+	up, err := p.GeneratePresignedUpload(ctx, "b", "dir/k.txt", "text/plain", 10, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("GeneratePresignedUpload: %v", err)
+	}
+	if up.HTTPMethod != http.MethodPut {
+		t.Fatalf("HTTPMethod = %q, want PUT", up.HTTPMethod)
+	}
+	if up.RequiredHeaders["Content-Type"] != "text/plain" {
+		t.Fatalf("RequiredHeaders[Content-Type] = %q, want text/plain", up.RequiredHeaders["Content-Type"])
+	}
+	if !strings.Contains(up.URL, "/b/dir/k.txt") || !strings.Contains(up.URL, "X-Amz-Signature=") {
+		t.Fatalf("GeneratePresignedUpload URL = %q, want path and X-Amz-Signature", up.URL)
+	}
+	if !up.ExpiresAt.After(time.Now().UTC()) {
+		t.Fatalf("ExpiresAt = %v, want in future", up.ExpiresAt)
+	}
+
+	if _, err := p.GeneratePresignedDownload(ctx, "", "k", time.Minute); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("GeneratePresignedDownload empty bucket = %v, want ErrInvalidInput", err)
+	}
+	if _, err := p.GeneratePresignedDownload(ctx, "b", "", time.Minute); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("GeneratePresignedDownload empty key = %v, want ErrInvalidInput", err)
+	}
+	if _, err := p.GeneratePresignedDownload(ctx, "b", "k", 0); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("GeneratePresignedDownload zero ttl = %v, want ErrInvalidInput", err)
+	}
+
+	dl, err := p.GeneratePresignedDownload(ctx, "b", "dir/k.txt", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("GeneratePresignedDownload: %v", err)
+	}
+	if !strings.Contains(dl.URL, "/b/dir/k.txt") || !strings.Contains(dl.URL, "X-Amz-Signature=") {
+		t.Fatalf("GeneratePresignedDownload URL = %q, want path and X-Amz-Signature", dl.URL)
+	}
+	if !dl.ExpiresAt.After(time.Now().UTC()) {
+		t.Fatalf("ExpiresAt = %v, want in future", dl.ExpiresAt)
 	}
 }
 

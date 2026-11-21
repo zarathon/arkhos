@@ -42,6 +42,11 @@ type DownloadTokenManager interface {
 	Verify(token string, expectedFileID uuid.UUID, now time.Time) (clientID uuid.UUID, disposition string, err error)
 }
 
+// PendingUploadReconciler reconciles PENDING_UPLOAD files on lazy metadata lookups.
+type PendingUploadReconciler interface {
+	ReconcilePendingFile(ctx context.Context, file *domain.File) (*domain.File, error)
+}
+
 // UploadInput holds parameters for streaming an encrypted file upload.
 type UploadInput struct {
 	Client         *domain.Client
@@ -89,6 +94,7 @@ type FileService struct {
 	files          FileStore
 	clients        ClientReader
 	tokenSigner    DownloadTokenManager
+	reconciler     PendingUploadReconciler
 	kmsProvider    kms.KMSProvider
 	storageFactory *storage.Factory
 	now            func() time.Time
@@ -112,6 +118,12 @@ func NewFileService(
 func (s *FileService) WithDownloadAuth(clients ClientReader, signer DownloadTokenManager) *FileService {
 	s.clients = clients
 	s.tokenSigner = signer
+	return s
+}
+
+// WithPresignReconciler attaches a PendingUploadReconciler for lazy reconciliation on GET /v1/files/{id}.
+func (s *FileService) WithPresignReconciler(reconciler PendingUploadReconciler) *FileService {
+	s.reconciler = reconciler
 	return s
 }
 
@@ -256,6 +268,7 @@ func (s *FileService) UploadStream(ctx context.Context, in UploadInput) (*domain
 }
 
 // GetFileMetadata validates permissions and ownership and returns the file metadata record.
+// If the file is in PENDING_UPLOAD status and a reconciler is configured, it performs a lazy reconciliation check.
 func (s *FileService) GetFileMetadata(
 	ctx context.Context,
 	client *domain.Client,
@@ -278,6 +291,11 @@ func (s *FileService) GetFileMetadata(
 	}
 	if !principal.AllowsPath(file.LogicalPath) {
 		return nil, fmt.Errorf("service: path %q is not allowed for this credential: %w", file.LogicalPath, domain.ErrForbidden)
+	}
+	if file.Status == domain.FileStatusPendingUpload && s.reconciler != nil {
+		if reconciled, recErr := s.reconciler.ReconcilePendingFile(ctx, file); recErr == nil && reconciled != nil {
+			file = reconciled
+		}
 	}
 	return file, nil
 }
@@ -339,16 +357,15 @@ func (s *FileService) ListFiles(ctx context.Context, in ListFilesInput) (*ListFi
 	}, nil
 }
 
-// PresignDownload generates a temporary HMAC-SHA256 signed download link for a SEALED file.
+// PresignDownload generates a polymorphic temporary download URL for a SEALED file:
+// - For PRESIGNED_CLOUD files, it returns a native cloud presigned GET URL (S3 / GCS / Azure SAS).
+// - For STREAM_ENVELOPE files, it returns a stateless HMAC-SHA256 signed Arkhos download URL.
 func (s *FileService) PresignDownload(ctx context.Context, in PresignDownloadInput) (*PresignDownloadOutput, error) {
 	if in.Client == nil || !in.Client.IsActive() {
 		return nil, domain.ErrForbidden
 	}
 	if !in.Principal.HasScope(domain.ScopeFilesRead) && !in.Principal.HasScope(domain.ScopePresignDownload) {
 		return nil, fmt.Errorf("service: missing %s or %s scope: %w", domain.ScopeFilesRead, domain.ScopePresignDownload, domain.ErrForbidden)
-	}
-	if s.tokenSigner == nil {
-		return nil, fmt.Errorf("service: download token signer is not configured: %w", domain.ErrNotSupported)
 	}
 
 	ttlSeconds := in.TTLSeconds
@@ -373,6 +390,27 @@ func (s *FileService) PresignDownload(ctx context.Context, in PresignDownloadInp
 		return nil, fmt.Errorf("service: file status %s is not downloadable: %w", file.Status, domain.ErrConflict)
 	}
 
+	if file.UploadMode == domain.UploadModePresignedCloud {
+		prov, err := s.resolveStorageProvider(ctx, in.Client)
+		if err != nil {
+			return nil, err
+		}
+		ttl := time.Duration(ttlSeconds) * time.Second
+		presigned, err := prov.GeneratePresignedDownload(ctx, in.Client.BucketName, file.StorageObjectKey, ttl)
+		if err != nil {
+			return nil, err
+		}
+		return &PresignDownloadOutput{
+			FileID:      file.ID,
+			DownloadURL: presigned.URL,
+			ExpiresAt:   presigned.ExpiresAt.UTC(),
+		}, nil
+	}
+
+	if s.tokenSigner == nil {
+		return nil, fmt.Errorf("service: download token signer is not configured: %w", domain.ErrNotSupported)
+	}
+
 	expiresAt := s.now().UTC().Truncate(time.Second).Add(time.Duration(ttlSeconds) * time.Second)
 	token, err := s.tokenSigner.Sign(file.ID, in.Client.ID, expiresAt, in.Disposition)
 	if err != nil {
@@ -386,7 +424,7 @@ func (s *FileService) PresignDownload(ctx context.Context, in PresignDownloadInp
 	}, nil
 }
 
-// PreparedDownload holds validated metadata and an active encrypted storage stream ready for full or range decrypted streaming.
+// PreparedDownload holds validated metadata and an active storage stream ready for full or range streaming.
 type PreparedDownload struct {
 	File          *domain.File
 	Disposition   string
@@ -406,7 +444,7 @@ func (p *PreparedDownload) ContentLength() int64 {
 	return p.File.SizePlaintextBytes
 }
 
-// StreamTo decrypts the prepared storage stream (full or range) into dst and always zeroes the DEK and closes the storage reader.
+// StreamTo decrypts or streams the prepared storage stream (full or range) into dst and always zeroes the DEK and closes the storage reader.
 func (p *PreparedDownload) StreamTo(ctx context.Context, dst io.Writer) error {
 	defer func() {
 		crypto.ZeroBytes(p.plaintextDEK)
@@ -414,6 +452,26 @@ func (p *PreparedDownload) StreamTo(ctx context.Context, dst io.Writer) error {
 			_ = p.StorageReader.Close()
 		}
 	}()
+	if p.File != nil && p.File.UploadMode == domain.UploadModePresignedCloud {
+		buf := make([]byte, 64*1024)
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			n, rErr := p.StorageReader.Read(buf)
+			if n > 0 {
+				if _, wErr := dst.Write(buf[:n]); wErr != nil {
+					return wErr
+				}
+			}
+			if rErr != nil {
+				if errors.Is(rErr, io.EOF) {
+					return nil
+				}
+				return rErr
+			}
+		}
+	}
 	if p.IsRange {
 		return crypto.DecryptRangeStream(
 			ctx,
@@ -547,6 +605,50 @@ func (s *FileService) openPreparedDownload(
 	disposition string,
 	byteRange *ByteRangeRequest,
 ) (*PreparedDownload, error) {
+	prov, err := s.resolveStorageProvider(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+
+	if file.UploadMode == domain.UploadModePresignedCloud {
+		var isRange bool
+		var rangeStart, rangeEnd, offset, length int64
+		if byteRange != nil {
+			totalSize := file.SizePlaintextBytes
+			if totalSize <= 0 || byteRange.Start < 0 || byteRange.Start >= totalSize {
+				return &PreparedDownload{File: file}, domain.ErrRangeNotSatisfiable
+			}
+			end := totalSize - 1
+			if byteRange.HasEnd {
+				if byteRange.End < byteRange.Start || byteRange.End >= totalSize {
+					return &PreparedDownload{File: file}, domain.ErrRangeNotSatisfiable
+				}
+				end = byteRange.End
+			}
+			isRange = true
+			rangeStart = byteRange.Start
+			rangeEnd = end
+			offset = rangeStart
+			length = rangeEnd - rangeStart + 1
+		}
+
+		rc, err := prov.GetStream(ctx, client.BucketName, file.StorageObjectKey, offset, length)
+		if err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return nil, fmt.Errorf("service: physical storage object missing: %w", domain.ErrCorrupted)
+			}
+			return nil, fmt.Errorf("service: open storage stream: %w", err)
+		}
+		return &PreparedDownload{
+			File:          file,
+			Disposition:   disposition,
+			IsRange:       isRange,
+			RangeStart:    rangeStart,
+			RangeEnd:      rangeEnd,
+			StorageReader: rc,
+		}, nil
+	}
+
 	chunkSize := domain.DefaultChunkSizeBytes
 	if file.ChunkSizeBytes != nil && *file.ChunkSizeBytes > 0 {
 		chunkSize = *file.ChunkSizeBytes
@@ -588,12 +690,6 @@ func (s *FileService) openPreparedDownload(
 	plaintextDEK, err := crypto.UnwrapDEK(plaintextKEK, file.EncryptedDEK, file.ID)
 	if err != nil {
 		return nil, fmt.Errorf("service: unwrap file DEK: %w", err)
-	}
-
-	prov, err := s.resolveStorageProvider(ctx, client)
-	if err != nil {
-		crypto.ZeroBytes(plaintextDEK)
-		return nil, err
 	}
 
 	rc, err := prov.GetStream(ctx, client.BucketName, file.StorageObjectKey, cipherOffset, cipherLength)

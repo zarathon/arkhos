@@ -17,6 +17,7 @@ import (
 	"github.com/zarathon/arkhos/internal/repository"
 	"github.com/zarathon/arkhos/internal/service"
 	"github.com/zarathon/arkhos/internal/storage"
+	"github.com/zarathon/arkhos/internal/worker"
 )
 
 func main() {
@@ -84,11 +85,18 @@ func main() {
 	defer tokenSigner.Close()
 
 	adminSvc := service.NewAdminService(clientRepo, apiKeyRepo, cachedKMS, storageFactory)
+	presignSvc := service.NewPresignService(fileRepo, clientRepo, cachedKMS, storageFactory)
 	fileSvc := service.NewFileService(fileRepo, cachedKMS, storageFactory).
-		WithDownloadAuth(clientRepo, tokenSigner)
+		WithDownloadAuth(clientRepo, tokenSigner).
+		WithPresignReconciler(presignSvc)
+
+	reconciler := worker.NewReconciler(fileRepo, presignSvc, 15*time.Second, 100, logger)
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	defer workerCancel()
+	go reconciler.Run(workerCtx)
 
 	adminHandler := api.NewAdminHandler(adminSvc, logger)
-	fileHandler := api.NewFileHandler(fileSvc, logger)
+	fileHandler := api.NewFileHandler(fileSvc, logger, presignSvc)
 
 	router := api.NewRouter(adminAuth, apiKeyAuth, adminHandler, fileHandler, logger)
 
@@ -124,6 +132,7 @@ func main() {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer shutdownCancel()
 
+	workerCancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown failed", slog.String("error", err.Error()))
 		os.Exit(1)

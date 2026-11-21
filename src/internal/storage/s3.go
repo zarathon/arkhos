@@ -265,14 +265,67 @@ func (p *S3Provider) Delete(ctx context.Context, bucket, key string) error {
 	return nil
 }
 
-// GeneratePresignedUpload returns ErrNotSupported in Journey 1 (implemented in Journey 3).
-func (p *S3Provider) GeneratePresignedUpload(_ context.Context, _, _, _ string, _ int64, _ time.Duration) (*PresignedUpload, error) {
-	return nil, fmt.Errorf("storage: presigned upload is not enabled in Journey 1: %w", domain.ErrNotSupported)
+// GeneratePresignedUpload creates a SigV4 presigned PUT URL for direct upload to S3.
+func (p *S3Provider) GeneratePresignedUpload(ctx context.Context, bucket, key, contentType string, sizeBytes int64, ttl time.Duration) (*PresignedUpload, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	bucket = strings.TrimSpace(bucket)
+	key = strings.TrimSpace(key)
+	contentType = strings.TrimSpace(contentType)
+	if bucket == "" || key == "" || sizeBytes < 0 || ttl <= 0 {
+		return nil, fmt.Errorf("storage: valid bucket, key, non-negative size, and positive ttl are required: %w", domain.ErrInvalidInput)
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+
+	expiresAt := time.Now().UTC().Add(ttl)
+	presignClient := s3.NewPresignClient(p.client)
+	req, err := presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
+		Bucket:      aws.String(bucket),
+		Key:         aws.String(key),
+		ContentType: aws.String(contentType),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return nil, fmt.Errorf("storage: s3 presign upload %s/%s: %w", bucket, key, mapS3Error(err))
+	}
+
+	return &PresignedUpload{
+		URL:        req.URL,
+		HTTPMethod: http.MethodPut,
+		RequiredHeaders: map[string]string{
+			"Content-Type": contentType,
+		},
+		ExpiresAt: expiresAt,
+	}, nil
 }
 
-// GeneratePresignedDownload returns ErrNotSupported in Journey 1 (implemented in Journey 3).
-func (p *S3Provider) GeneratePresignedDownload(_ context.Context, _, _ string, _ time.Duration) (*PresignedDownload, error) {
-	return nil, fmt.Errorf("storage: presigned download is not enabled in Journey 1: %w", domain.ErrNotSupported)
+// GeneratePresignedDownload creates a SigV4 presigned GET URL for direct download from S3.
+func (p *S3Provider) GeneratePresignedDownload(ctx context.Context, bucket, key string, ttl time.Duration) (*PresignedDownload, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	bucket = strings.TrimSpace(bucket)
+	key = strings.TrimSpace(key)
+	if bucket == "" || key == "" || ttl <= 0 {
+		return nil, fmt.Errorf("storage: valid bucket, key, and positive ttl are required: %w", domain.ErrInvalidInput)
+	}
+
+	expiresAt := time.Now().UTC().Add(ttl)
+	presignClient := s3.NewPresignClient(p.client)
+	req, err := presignClient.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(key),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return nil, fmt.Errorf("storage: s3 presign download %s/%s: %w", bucket, key, mapS3Error(err))
+	}
+
+	return &PresignedDownload{
+		URL:       req.URL,
+		ExpiresAt: expiresAt,
+	}, nil
 }
 
 func isS3NotFound(err error) bool {

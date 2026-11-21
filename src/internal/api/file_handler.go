@@ -18,18 +18,125 @@ import (
 	"github.com/zarathon/arkhos/internal/service"
 )
 
-// FileHandler handles data-plane file upload, metadata, listing, range download, and presigned download endpoints.
+// FileHandler handles data-plane file upload, metadata, listing, range download, and presigned upload/download endpoints.
 type FileHandler struct {
-	svc    *service.FileService
-	logger *slog.Logger
+	svc        *service.FileService
+	presignSvc *service.PresignService
+	logger     *slog.Logger
 }
 
 // NewFileHandler constructs a FileHandler.
-func NewFileHandler(svc *service.FileService, logger *slog.Logger) *FileHandler {
-	return &FileHandler{
-		svc:    svc,
-		logger: logger,
+func NewFileHandler(svc *service.FileService, logger *slog.Logger, presignSvc ...*service.PresignService) *FileHandler {
+	var ps *service.PresignService
+	if len(presignSvc) > 0 {
+		ps = presignSvc[0]
 	}
+	return &FileHandler{
+		svc:        svc,
+		presignSvc: ps,
+		logger:     logger,
+	}
+}
+
+type presignUploadRequest struct {
+	LogicalPath string         `json:"logical_path"`
+	ContentType string         `json:"content_type"`
+	SizeBytes   int64          `json:"size_bytes"`
+	SHA256      string         `json:"sha256"`
+	TTLSeconds  int            `json:"ttl_seconds"`
+	Metadata    map[string]any `json:"metadata"`
+}
+
+// PresignUpload handles POST /v1/files/presign-upload.
+func (h *FileHandler) PresignUpload(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+
+	principal, okP := auth.PrincipalFromContext(r.Context())
+	client, okC := auth.ClientFromContext(r.Context())
+	if !okP || !okC {
+		writeDomainError(w, domain.ErrUnauthorized)
+		return
+	}
+	if h.presignSvc == nil {
+		writeDomainError(w, domain.ErrNotSupported)
+		return
+	}
+
+	var req presignUploadRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "malformed JSON request body")
+		return
+	}
+
+	res, err := h.presignSvc.CreatePresignedUpload(r.Context(), service.PresignUploadInput{
+		Client:         client,
+		Principal:      principal,
+		RawLogicalPath: req.LogicalPath,
+		ContentType:    req.ContentType,
+		SizeBytes:      req.SizeBytes,
+		SHA256:         req.SHA256,
+		TTLSeconds:     req.TTLSeconds,
+		CustomMetadata: req.Metadata,
+	})
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "presign upload failed",
+			slog.String("client_id", client.ID.String()),
+			slog.String("actor", principal.Actor),
+		)
+		writeDomainError(w, err)
+		return
+	}
+
+	h.logger.InfoContext(r.Context(), "file presigned upload created",
+		slog.String("file_id", res.FileID.String()),
+		slog.String("client_id", client.ID.String()),
+		slog.String("logical_path", res.LogicalPath),
+		slog.String("cloud_provider", res.CloudProvider),
+	)
+
+	writeJSON(w, http.StatusCreated, res)
+}
+
+// ConfirmUpload handles POST /v1/files/{file_id}/confirm.
+func (h *FileHandler) ConfirmUpload(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+
+	principal, okP := auth.PrincipalFromContext(r.Context())
+	client, okC := auth.ClientFromContext(r.Context())
+	if !okP || !okC {
+		writeDomainError(w, domain.ErrUnauthorized)
+		return
+	}
+	if h.presignSvc == nil {
+		writeDomainError(w, domain.ErrNotSupported)
+		return
+	}
+
+	rawFileID := r.PathValue("file_id")
+	fileID, err := uuid.Parse(rawFileID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_FILE_ID", "file_id must be a valid UUID")
+		return
+	}
+
+	file, err := h.presignSvc.ConfirmUpload(r.Context(), client, principal, fileID)
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "confirm presigned upload failed",
+			slog.String("client_id", client.ID.String()),
+			slog.String("file_id", fileID.String()),
+		)
+		writeDomainError(w, err)
+		return
+	}
+
+	h.logger.InfoContext(r.Context(), "presigned upload confirmed",
+		slog.String("file_id", file.ID.String()),
+		slog.String("client_id", client.ID.String()),
+		slog.String("status", string(file.Status)),
+	)
+
+	writeJSON(w, http.StatusOK, file)
 }
 
 // Upload handles POST /v1/files/upload in O(1) RAM streaming mode.

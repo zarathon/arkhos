@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -302,6 +303,69 @@ WHERE client_id = $1 AND status = 'SEALED'`)
 	}
 
 	return items, nextCursor, nil
+}
+
+// UpdateStatusAndETag updates the lifecycle status, optional cloud ETag, and optional sealed_at timestamp of a file.
+func (r *FileRepository) UpdateStatusAndETag(ctx context.Context, id uuid.UUID, status domain.FileStatus, cloudETag string, sealedAt *time.Time) error {
+	var etagPtr *string
+	if cloudETag != "" {
+		e := cloudETag
+		etagPtr = &e
+	}
+
+	const query = `
+UPDATE files
+SET status = $2,
+    cloud_etag = COALESCE($3, cloud_etag),
+    sealed_at = COALESCE($4, sealed_at)
+WHERE id = $1`
+
+	tag, err := r.pool.Exec(ctx, query, id, string(status), etagPtr, sealedAt)
+	if err != nil {
+		return fmt.Errorf("repository: update file status: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("repository: file %s not found: %w", id, domain.ErrNotFound)
+	}
+	return nil
+}
+
+// ListExpiredPendingUploads returns up to limit files in PENDING_UPLOAD status whose upload_expires_at is before now.
+func (r *FileRepository) ListExpiredPendingUploads(ctx context.Context, now time.Time, limit int) ([]*domain.File, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+
+	const query = `
+SELECT
+    id, client_id, logical_path, storage_object_key, version, original_filename,
+    mime_type, size_plaintext_bytes, size_stored_bytes, sha256_plaintext,
+    upload_mode, status, upload_expires_at, cloud_etag, encrypted_dek,
+    chunk_size_bytes, nonce_prefix, custom_metadata, retain_until, expires_at,
+    created_at, sealed_at, deleted_at
+FROM files
+WHERE status = 'PENDING_UPLOAD' AND upload_expires_at < $1
+ORDER BY upload_expires_at ASC
+LIMIT $2`
+
+	rows, err := r.pool.Query(ctx, query, now.UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("repository: list expired pending uploads: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*domain.File
+	for rows.Next() {
+		f, scanErr := scanFile(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("repository: scan expired pending upload: %w", scanErr)
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("repository: iterate expired pending uploads: %w", err)
+	}
+	return out, nil
 }
 
 func scanFile(row pgx.Row) (*domain.File, error) {

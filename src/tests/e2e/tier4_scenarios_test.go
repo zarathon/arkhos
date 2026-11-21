@@ -450,8 +450,8 @@ func TestT4_Scenario4_SecurityAndStructuredJSONLogAudit(t *testing.T) {
 	if st, body := uploadFileRaw(t, isoEnv.HTTP, isoEnv.BaseURL, "ApiKey "+writeKey.APIKey, "audit/../escape.bin", "", bytes.NewReader([]byte("x")), 1); st != http.StatusBadRequest {
 		t.Fatalf("expected 400 for path traversal, got %d (%s)", st, string(body))
 	}
-	if st, body := uploadFileRaw(t, isoEnv.HTTP, isoEnv.BaseURL, "ApiKey "+writeKey.APIKey, "audit/good.bin", "", bytes.NewReader(payload), int64(len(payload))); st != http.StatusConflict {
-		t.Fatalf("expected 409 for duplicate logical_path, got %d (%s)", st, string(body))
+	if st, body := uploadFileRaw(t, isoEnv.HTTP, isoEnv.BaseURL, "ApiKey "+writeKey.APIKey, "audit/good.bin", "", bytes.NewReader(payload), int64(len(payload))); st != http.StatusCreated {
+		t.Fatalf("expected 201 Created (v2) for duplicate logical_path, got %d (%s)", st, string(body))
 	}
 
 	// Tamper ciphertext in MinIO and trigger 500 error log path.
