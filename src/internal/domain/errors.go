@@ -1,0 +1,15 @@
+package domain
+
+import "errors"
+
+// Sentinel domain errors mapped to HTTP status codes by the API layer.
+var (
+	ErrInvalidInput = errors.New("invalid input")
+	ErrInvalidPath  = errors.New("invalid logical path")
+	ErrUnauthorized = errors.New("unauthorized")
+	ErrForbidden    = errors.New("forbidden")
+	ErrNotFound     = errors.New("not found")
+	ErrConflict     = errors.New("conflict")
+	ErrCorrupted    = errors.New("corrupted data")
+	ErrNotSupported = errors.New("not supported")
+)
