@@ -188,7 +188,7 @@ type PreparedDownload struct {
 	chunkSize     int
 }
 
-// StreamTo decrypts the prepared storage stream into dst and always zeroes the DEK and closes the storage reader.
+// StreamTo decrypts or streams the prepared storage stream into dst and always zeroes the DEK and closes the storage reader.
 func (p *PreparedDownload) StreamTo(ctx context.Context, dst io.Writer) error {
 	defer func() {
 		crypto.ZeroBytes(p.plaintextDEK)
@@ -196,6 +196,26 @@ func (p *PreparedDownload) StreamTo(ctx context.Context, dst io.Writer) error {
 			_ = p.StorageReader.Close()
 		}
 	}()
+	if p.File != nil && p.File.UploadMode == domain.UploadModePresignedCloud {
+		buf := make([]byte, 64*1024)
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			n, rErr := p.StorageReader.Read(buf)
+			if n > 0 {
+				if _, wErr := dst.Write(buf[:n]); wErr != nil {
+					return wErr
+				}
+			}
+			if rErr != nil {
+				if errors.Is(rErr, io.EOF) {
+					return nil
+				}
+				return rErr
+			}
+		}
+	}
 	return crypto.DecryptStream(
 		ctx,
 		p.StorageReader,
@@ -245,6 +265,25 @@ func (s *FileService) PrepareDownload(
 		return nil, fmt.Errorf("service: file status %s is not downloadable: %w", file.Status, domain.ErrConflict)
 	}
 
+	prov, err := s.resolveStorageProvider(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+
+	if file.UploadMode == domain.UploadModePresignedCloud {
+		rc, err := prov.GetStream(ctx, client.BucketName, file.StorageObjectKey, 0, 0)
+		if err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return nil, fmt.Errorf("service: physical storage object missing: %w", domain.ErrCorrupted)
+			}
+			return nil, fmt.Errorf("service: open storage stream: %w", err)
+		}
+		return &PreparedDownload{
+			File:          file,
+			StorageReader: rc,
+		}, nil
+	}
+
 	chunkSize := domain.DefaultChunkSizeBytes
 	if file.ChunkSizeBytes != nil && *file.ChunkSizeBytes > 0 {
 		chunkSize = *file.ChunkSizeBytes
@@ -259,12 +298,6 @@ func (s *FileService) PrepareDownload(
 	plaintextDEK, err := crypto.UnwrapDEK(plaintextKEK, file.EncryptedDEK, file.ID)
 	if err != nil {
 		return nil, fmt.Errorf("service: unwrap file DEK: %w", err)
-	}
-
-	prov, err := s.resolveStorageProvider(ctx, client)
-	if err != nil {
-		crypto.ZeroBytes(plaintextDEK)
-		return nil, err
 	}
 
 	rc, err := prov.GetStream(ctx, client.BucketName, file.StorageObjectKey, 0, 0)

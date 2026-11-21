@@ -67,6 +67,22 @@ type s3CredentialsJSON struct {
 	UsePathStyle    *bool  `json:"use_path_style"`
 }
 
+type gcsCredentialsJSON struct {
+	ProjectID          string          `json:"project_id"`
+	EndpointURL        string          `json:"endpoint_url"`
+	ServiceAccountJSON json.RawMessage `json:"service_account_json"`
+	ClientEmail        string          `json:"client_email"`
+	PrivateKey         string          `json:"private_key"`
+	UseAnonymous       bool            `json:"use_anonymous"`
+}
+
+type azureCredentialsJSON struct {
+	AccountName      string `json:"account_name"`
+	AccountKey       string `json:"account_key"`
+	ConnectionString string `json:"connection_string"`
+	EndpointURL      string `json:"endpoint_url"`
+}
+
 // ProviderForClient instantiates a Provider for the given client and optional decrypted credentials JSON.
 func (f *Factory) ProviderForClient(ctx context.Context, client *domain.Client, decryptedCredsJSON []byte) (Provider, error) {
 	if client == nil || !client.CloudProvider.IsValid() {
@@ -115,8 +131,54 @@ func (f *Factory) ProviderForClient(ctx context.Context, client *domain.Client, 
 
 		return NewS3Provider(ctx, cfg)
 
-	case domain.CloudProviderGCPGCS, domain.CloudProviderAzureBlob:
-		return nil, fmt.Errorf("storage: cloud provider %s is not supported in Journey 1: %w", client.CloudProvider, domain.ErrNotSupported)
+	case domain.CloudProviderGCPGCS:
+		cfg := GCSConfig{}
+		if len(decryptedCredsJSON) > 0 {
+			var parsed gcsCredentialsJSON
+			if err := json.Unmarshal(decryptedCredsJSON, &parsed); err != nil {
+				return nil, fmt.Errorf("storage: invalid cloud credentials JSON format: %w", domain.ErrInvalidInput)
+			}
+			cfg.ProjectID = strings.TrimSpace(parsed.ProjectID)
+			cfg.EndpointURL = strings.TrimSpace(parsed.EndpointURL)
+			cfg.ClientEmail = strings.TrimSpace(parsed.ClientEmail)
+			if parsed.PrivateKey != "" {
+				cfg.PrivateKey = []byte(parsed.PrivateKey)
+			}
+			cfg.UseAnonymous = parsed.UseAnonymous
+			if len(parsed.ServiceAccountJSON) > 0 && string(parsed.ServiceAccountJSON) != "null" {
+				// Accept either an embedded JSON object or a JSON-encoded string containing service account JSON.
+				var asString string
+				if err := json.Unmarshal(parsed.ServiceAccountJSON, &asString); err == nil {
+					cfg.ServiceAccountJSON = []byte(asString)
+				} else {
+					cfg.ServiceAccountJSON = parsed.ServiceAccountJSON
+				}
+			}
+		} else {
+			if envEndpoint := strings.TrimSpace(os.Getenv("ARKHOS_GCS_ENDPOINT_URL")); envEndpoint != "" {
+				cfg.EndpointURL = envEndpoint
+			}
+		}
+		return NewGCSProvider(ctx, cfg)
+
+	case domain.CloudProviderAzureBlob:
+		cfg := AzureConfig{}
+		if len(decryptedCredsJSON) > 0 {
+			var parsed azureCredentialsJSON
+			if err := json.Unmarshal(decryptedCredsJSON, &parsed); err != nil {
+				return nil, fmt.Errorf("storage: invalid cloud credentials JSON format: %w", domain.ErrInvalidInput)
+			}
+			cfg.AccountName = strings.TrimSpace(parsed.AccountName)
+			cfg.AccountKey = strings.TrimSpace(parsed.AccountKey)
+			cfg.ConnectionString = strings.TrimSpace(parsed.ConnectionString)
+			cfg.EndpointURL = strings.TrimSpace(parsed.EndpointURL)
+		} else {
+			cfg.AccountName = strings.TrimSpace(os.Getenv("AZURE_STORAGE_ACCOUNT"))
+			cfg.AccountKey = strings.TrimSpace(os.Getenv("AZURE_STORAGE_KEY"))
+			cfg.ConnectionString = strings.TrimSpace(os.Getenv("AZURE_STORAGE_CONNECTION_STRING"))
+			cfg.EndpointURL = strings.TrimSpace(os.Getenv("AZURE_STORAGE_ENDPOINT_URL"))
+		}
+		return NewAzureProvider(ctx, cfg)
 
 	default:
 		return nil, fmt.Errorf("storage: unknown cloud provider %q: %w", client.CloudProvider, domain.ErrInvalidInput)

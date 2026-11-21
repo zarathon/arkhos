@@ -45,6 +45,8 @@ func NewRouter(
 	mux.Handle("POST /v1/admin/clients/{client_id}/api-keys", requireAdmin(http.HandlerFunc(adminHandler.CreateAPIKey)))
 
 	mux.Handle("POST /v1/files/upload", requireClientAuth(fileHandler.Upload))
+	mux.Handle("POST /v1/files/presign-upload", requireClientAuth(fileHandler.PresignUpload))
+	mux.Handle("POST /v1/files/{file_id}/confirm", requireClientAuth(fileHandler.ConfirmUpload))
 	mux.Handle("GET /v1/files/{file_id}/content", requireClientAuth(fileHandler.DownloadContent))
 
 	return mux
