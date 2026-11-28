@@ -11,9 +11,64 @@
 - **"1 Big Bucket per Client + Free Logical Partitions":** Each tenant/client application is mapped to an isolated cloud bucket or container (`AWS_S3`, `GCP_GCS`, `AZURE_BLOB`, or `LOCAL_DISK`) and organizes files freely via sanitized `logical_path` hierarchies with immutable versioning (`v1, v2, ...`).
 - **Dual Upload & Delivery Modes:**
   1. **`STREAM_ENVELOPE`:** $O(1)$ RAM streaming pipeline with on-the-fly `SHA-256`, Magic Bytes MIME detection, `4 MB` chunked `AES-256-GCM` encryption (with per-file `DEK` wrapped by the client's `KEK`), random-access `HTTP Range` decryption (`206 Partial Content`), and stateless `HMAC-SHA256` temporary download links.
-  2. **`PRESIGNED_CLOUD`:** Unified pre-signed `PUT`/`GET` URLs across AWS S3, GCP Cloud Storage, and Azure Blob Storage (normalizing provider-specific deltas such as `required_headers`), backed by strict deadline and size enforcement via synchronous confirmation (`/confirm`), lazy checks, and a background Reconciler Worker.
+  2. **`PRESIGNED_CLOUD`:** Unified pre-signed `PUT`/`GET` URLs across AWS S3, GCP Cloud Storage, and Azure Blob Storage (normalizing provider-specific deltas such as `required_headers`, including `"x-ms-blob-type": "BlockBlob"` on Azure), backed by strict deadline and size enforcement via synchronous confirmation (`/confirm`), lazy checks, and a background Reconciler Worker.
 - **Pluggable KMS (`KMSProvider`):** Ships with zero-cost, zero-latency `INTERNAL_MASTER_KEY` (`HKDF-SHA256` + `AES-256-GCM` bound to `client_id` via `AAD`), ready to plug into `AWS_KMS`, `GCP_KMS`, and `AZURE_KEYVAULT`.
-- **Enterprise Governance & Compliance:** Dual Authentication (`API Key` + `JWT`), prefix-based path policies (*longest-prefix match*), legal hold retention (**WORM** returning `423 Locked`), instant **Crypto-Shredding** (`DELETE ?shred=true`), and partitioned **Hash-Chained Audit Logs**.
+- **Enterprise Governance & Compliance:** Dual Authentication (`API Key` + `JWT` via `HS256`/`RS256`/`ES256` JWKS), prefix-based path policies (*longest-prefix match*), legal hold retention (**WORM** returning `423 Locked`), instant **Crypto-Shredding** (`DELETE ?shred=true`), and partitioned **Hash-Chained Audit Logs** (`?verify=true`).
+
+---
+
+## Quickstart
+
+### 1. Start Local Infrastructure (PostgreSQL 16, MinIO, fake-gcs-server, Azurite)
+
+```bash
+docker compose -f iac/docker-compose.yml up -d
+```
+
+### 2. Build `arkhos` and `arkhosctl`
+
+```bash
+cd src
+go build -o ../dist/arkhos ./cmd/arkhos
+go build -o ../dist/arkhosctl ./cmd/arkhosctl
+```
+
+### 3. Run the Arkhos Server
+
+```bash
+export ARKHOS_PORT=8080
+export ARKHOS_DATABASE_URL="postgres://arkhos:arkhos@127.0.0.1:5432/arkhos?sslmode=disable"
+export ARKHOS_MASTER_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+export ARKHOS_ADMIN_TOKEN="arkhos-dev-admin-token"
+export ARKHOS_LOCAL_STORAGE_DIR="./data/storage"
+
+./dist/arkhos
+```
+
+### 4. Onboard a Client, Issue an API Key, and Verify Audit Logs via `arkhosctl`
+
+```bash
+export ARKHOS_SERVER_URL="http://127.0.0.1:8080"
+export ARKHOS_ADMIN_TOKEN="arkhos-dev-admin-token"
+
+# 1. Create a client backed by local disk or S3/MinIO
+./dist/arkhosctl client create \
+  --slug acme-corp \
+  --name "Acme Corp" \
+  --provider LOCAL_DISK \
+  --bucket arkhos-acme-local \
+  --ensure-bucket
+
+# 2. Issue an API Key for the client
+./dist/arkhosctl apikey create \
+  --client-id <CLIENT_UUID> \
+  --name "backend-service" \
+  --scopes "files:read,files:write,files:delete,presign:upload,presign:download,audit:read" \
+  --prefixes "*"
+
+# 3. Verify cryptographic integrity of the hash-chained audit log
+./dist/arkhosctl audit verify --chain-key SYSTEM
+```
 
 ---
 
@@ -25,6 +80,7 @@ All project documentation and specifications live in [`docs/`](docs/):
 - **[Implementation Plan (`docs/PLANO_IMPLEMENTACAO.md`)](docs/PLANO_IMPLEMENTACAO.md)** — Step-by-step TDD engineering tasks, parallelism waves, and Definition of Done (DoD) per journey.
 - **[Glossary of Concepts & Acronyms (`docs/GLOSSARIO.md`)](docs/GLOSSARIO.md)** — Beginner-friendly explanation of cryptographic/architectural concepts and an A–Z acronym dictionary for open-source contributors.
 - **[Market & Architecture Analysis (`docs/ANALISE_MERCADO_E_ARQUITETURA.md`)](docs/ANALISE_MERCADO_E_ARQUITETURA.md)** — Benchmarks and cryptographic design references.
+- **[Postman Collection (`docs/arkhos.postman_collection.json`)](docs/arkhos.postman_collection.json)** — Ready-to-import Postman collection covering all 17 endpoints across Journeys 1–5.
 - **[Agent & Engineering Guidelines (`AGENTS.md`)](AGENTS.md)** — Strict directory responsibilities, architectural invariants, and Go coding standards.
 
 ---
@@ -36,15 +92,16 @@ arkhos/
 ├── AGENTS.md            # Engineering guide and architectural invariants
 ├── LICENSE              # Apache License 2.0
 ├── NOTICE               # Apache 2.0 attribution notice
-├── README.md            # Project overview
+├── README.md            # Project overview and quickstart
 ├── docs/                # PRD, Implementation Plan, Glossary, Market Analysis & Postman Collection
-├── iac/                 # Local Docker Compose (Postgres, MinIO, Azurite, fake-gcs-server) & OpenTofu (tofu)
+├── iac/                 # Local Docker Compose, multi-stage Dockerfile & OpenTofu (iac/tofu/)
 ├── src/                 # Go source code (module github.com/zarathon/arkhos)
-│   ├── cmd/arkhos/      # Main HTTP server & background workers
+│   ├── cmd/arkhos/      # Main HTTP server & background Reconciler Worker
 │   ├── cmd/arkhosctl/   # Administrative CLI
 │   ├── internal/        # Domain packages (api, auth, config, crypto, domain, kms, repository, service, storage, worker)
-│   ├── migrations/      # PostgreSQL SQL migrations
-│   └── pkg/arkhos/      # Exportable Go client SDK
+│   ├── migrations/      # Embedded PostgreSQL SQL migrations (000001..000004)
+│   ├── pkg/arkhos/      # Exportable Go client SDK
+│   └── tests/e2e/       # Multi-tier End-to-End integration test suite
 └── dist/                # Compiled binaries (dist/arkhos, dist/arkhosctl)
 ```
 
