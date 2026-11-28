@@ -1,13 +1,18 @@
 ---
 id: go-sdk
-title: SDK Cliente em Go & App Web Demo
-sidebar_label: SDK Go & App Demo
+title: SDKs Clientes (Go, Node.js, Java/Kotlin, Rust) & App Demo
+sidebar_label: SDKs Multi-Linguagem
 sidebar_position: 5
 ---
 
-# SDK Cliente em Go (`pkg/arkhos`) & Aplicação Web de Exemplo
+# SDKs Clientes Oficiais (Go, Node.js/TypeScript, Java/Kotlin, Rust) & Aplicação Web de Exemplo
 
-Para aplicações escritas em Go, o Arkhos disponibiliza um SDK cliente oficial sem dependências externas em `github.com/zarathon/arkhos/pkg/arkhos`, preservando o streaming em memória constante ($O(1)$ RAM) para uploads, downloads e leituras parciais via `HTTP Range`.
+O Arkhos disponibiliza quatro SDKs clientes oficiais **sem dependências externas** que preservam o streaming em memória constante ($O(1)$ RAM) para uploads, downloads completos e leituras parciais via `HTTP Range` (`206 Partial Content`):
+
+1. **SDK Go:** `src/pkg/arkhos` (`github.com/zarathon/arkhos/pkg/arkhos`)
+2. **SDK Node.js 18+ / TypeScript:** `sdks/node` (`@arkhos/sdk`)
+3. **SDK Java 11+ & Kotlin:** `sdks/java-kotlin` (`io.arkhos:arkhos-sdk`)
+4. **SDK Rust:** `sdks/rust` (`arkhos-sdk` crate)
 
 ---
 
@@ -128,4 +133,84 @@ export DEMO_PORT=3000
 
 ./dist/arkhos-demo
 # Acesse http://127.0.0.1:3000 no seu navegador
+```
+
+---
+
+## 4. SDK Node.js 18+ & TypeScript (`sdks/node` — `@arkhos/sdk`)
+
+```javascript
+import { Readable } from 'node:stream';
+import { ArkhosClient } from '@arkhos/sdk';
+
+const client = new ArkhosClient('http://127.0.0.1:8080', {
+  apiKey: process.env.ARKHOS_API_KEY,
+});
+
+// 1. Upload em stream com consumo constante O(1) de RAM
+const uploaded = await client.uploadStream(
+  {
+    logicalPath: 'financeiro/2026/nf-101.pdf',
+    customMetadata: { category: 'invoice', env: 'prod' },
+    retainDays: 365,
+  },
+  Readable.from(['%PDF-1.7 ...'])
+);
+
+// 2. Download parcial via HTTP Range (HTTP 206 Partial Content)
+const { stream, statusCode } = await client.downloadRangeStream(uploaded.id, 0, 63);
+```
+
+---
+
+## 5. SDK Java 11+ & Kotlin (`sdks/java-kotlin` — `io.arkhos:arkhos-sdk`)
+
+```kotlin
+import io.arkhos.sdk.ArkhosKotlinDsl.arkhosClient
+import io.arkhos.sdk.upload
+import io.arkhos.sdk.useDownloadRange
+import java.io.ByteArrayInputStream
+
+val client = arkhosClient("http://127.0.0.1:8080") {
+    apiKey(System.getenv("ARKHOS_API_KEY"))
+}
+
+// 1. Upload de InputStream em O(1) RAM
+val uploaded = client.upload(
+    logicalPath = "juridico/2026/contrato-msa.pdf",
+    bodyStream = ByteArrayInputStream("Contrato Confidencial".toByteArray()),
+    customMetadata = mapOf("category" to "contract"),
+    retainDays = 365
+)
+
+// 2. Leitura parcial de bytes (HTTP 206) com fechamento automático do stream
+client.useDownloadRange(uploaded.id, 0, 8) { res ->
+    println("HTTP ${res.statusCode}: ${String(res.readAllBytes())}")
+}
+```
+
+---
+
+## 6. SDK Rust (`sdks/rust` — `arkhos-sdk` crate)
+
+```rust
+use arkhos_sdk::{ArkhosClient, UploadOptions};
+use std::io::{Cursor, Read};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = ArkhosClient::with_api_key("http://127.0.0.1:8080", "ak_live_...")?;
+
+    // 1. Upload em stream de qualquer std::io::Read em O(1) RAM (blocos de 8 KB)
+    let opts = UploadOptions::new("auditoria/2026/razao.txt")
+        .with_metadata("department", "tesouraria")
+        .with_retain_days(365);
+    let uploaded = client.upload_stream(&opts, Cursor::new(b"Payload criptografado"))?;
+
+    // 2. Leitura parcial HTTP 206 Range
+    let mut range_dl = client.download_range_stream(&uploaded.id, 0, 6)?;
+    let mut slice = String::new();
+    range_dl.reader.read_to_string(&mut slice)?;
+    println!("Fatia descriptografada: {}", slice);
+    Ok(())
+}
 ```

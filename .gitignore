@@ -38,11 +38,17 @@ terraform.rc
 .vscode/
 *.swp
 
-# Docusaurus Documentation Site
+# Docusaurus Documentation Site & Multi-Language SDK build artifacts
 **/node_modules/
 docs/site/.docusaurus/
 docs/site/.cache-loader/
 docs/site/build/
+sdks/rust/target/
+sdks/java-kotlin/target/
+sdks/java-kotlin/build/
+sdks/java-kotlin/.gradle/
+*.class
+*.jar
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
