@@ -74,9 +74,12 @@ func main() {
 	clientRepo := repository.NewClientRepository(pool)
 	apiKeyRepo := repository.NewAPIKeyRepository(pool)
 	fileRepo := repository.NewFileRepository(pool)
+	policyRepo := repository.NewPolicyRepository(pool)
 
 	adminAuth := auth.NewAdminAuthenticator(cfg.AdminToken)
 	apiKeyAuth := auth.NewAPIKeyAuthenticator(apiKeyRepo)
+	jwtAuth := auth.NewJWTAuthenticator(clientRepo)
+	dualAuth := auth.NewDualAuthenticator(apiKeyAuth, jwtAuth)
 	tokenSigner, err := auth.NewDownloadTokenSigner(cfg.MasterKey)
 	if err != nil {
 		logger.Error("failed initializing download token signer", slog.String("error", err.Error()))
@@ -84,13 +87,17 @@ func main() {
 	}
 	defer tokenSigner.Close()
 
-	adminSvc := service.NewAdminService(clientRepo, apiKeyRepo, cachedKMS, storageFactory)
-	presignSvc := service.NewPresignService(fileRepo, clientRepo, cachedKMS, storageFactory)
+	adminSvc := service.NewAdminService(clientRepo, apiKeyRepo, cachedKMS, storageFactory).
+		WithPolicyStore(policyRepo)
+	presignSvc := service.NewPresignService(fileRepo, clientRepo, cachedKMS, storageFactory).
+		WithPolicyStore(policyRepo)
 	fileSvc := service.NewFileService(fileRepo, cachedKMS, storageFactory).
 		WithDownloadAuth(clientRepo, tokenSigner).
-		WithPresignReconciler(presignSvc)
+		WithPresignReconciler(presignSvc).
+		WithPolicyStore(policyRepo)
 
-	reconciler := worker.NewReconciler(fileRepo, presignSvc, 15*time.Second, 100, logger)
+	reconciler := worker.NewReconciler(fileRepo, presignSvc, 15*time.Second, 100, logger).
+		WithExpiration(fileRepo, fileSvc)
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	defer workerCancel()
 	go reconciler.Run(workerCtx)
@@ -98,7 +105,7 @@ func main() {
 	adminHandler := api.NewAdminHandler(adminSvc, logger)
 	fileHandler := api.NewFileHandler(fileSvc, logger, presignSvc)
 
-	router := api.NewRouter(adminAuth, apiKeyAuth, adminHandler, fileHandler, logger)
+	router := api.NewRouter(adminAuth, dualAuth, adminHandler, fileHandler, logger)
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr(),

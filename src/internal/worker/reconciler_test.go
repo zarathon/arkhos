@@ -121,3 +121,86 @@ func TestReconcilerRunOnceAndRunLoop(t *testing.T) {
 		t.Fatalf("idFail status after ticker Run = %s, want EXPIRED", store.files[2].Status)
 	}
 }
+
+type fakeExpiredSealedStore struct {
+	mu      sync.Mutex
+	files   []*domain.File
+	expired map[uuid.UUID]bool
+}
+
+func (f *fakeExpiredSealedStore) ListExpiredSealedFiles(_ context.Context, now time.Time, limit int) ([]*domain.File, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*domain.File
+	for _, file := range f.files {
+		if file.Status == domain.FileStatusSealed &&
+			file.ExpiresAt != nil && file.ExpiresAt.Before(now) &&
+			(file.RetainUntil == nil || !file.RetainUntil.After(now)) {
+			cp := *file
+			out = append(out, &cp)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeExpiredSealedStore) ExpireSealedFile(_ context.Context, file *domain.File) (*domain.File, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, stored := range f.files {
+		if stored.ID == file.ID {
+			stored.Status = domain.FileStatusExpired
+			stored.EncryptedDEK = nil
+			stored.NoncePrefix = nil
+			f.expired[file.ID] = true
+		}
+	}
+	cp := *file
+	cp.Status = domain.FileStatusExpired
+	return &cp, nil
+}
+
+func TestReconcilerAutoExpiresSealedFilesRespectingWORM(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
+	past := now.Add(-10 * time.Minute)
+	future := now.Add(24 * time.Hour)
+
+	idExpirable := uuid.New()
+	idWORMLocked := uuid.New()
+	idStillValid := uuid.New()
+
+	expStore := &fakeExpiredSealedStore{
+		files: []*domain.File{
+			{ID: idExpirable, ClientID: uuid.New(), Status: domain.FileStatusSealed, ExpiresAt: &past},
+			{ID: idWORMLocked, ClientID: uuid.New(), Status: domain.FileStatusSealed, ExpiresAt: &past, RetainUntil: &future},
+			{ID: idStillValid, ClientID: uuid.New(), Status: domain.FileStatusSealed, ExpiresAt: &future},
+		},
+		expired: make(map[uuid.UUID]bool),
+	}
+
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	rec := worker.NewReconciler(nil, nil, 10*time.Millisecond, 10, logger).
+		WithExpiration(expStore, expStore)
+	rec.SetClock(func() time.Time { return now })
+
+	processed, err := rec.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if processed != 1 {
+		t.Fatalf("processed = %d, want 1", processed)
+	}
+	if !expStore.expired[idExpirable] {
+		t.Fatalf("expected idExpirable to be expired")
+	}
+	if expStore.expired[idWORMLocked] || expStore.files[1].Status != domain.FileStatusSealed {
+		t.Fatalf("WORM-locked file must not be expired")
+	}
+	if expStore.expired[idStillValid] || expStore.files[2].Status != domain.FileStatusSealed {
+		t.Fatalf("non-expired file must remain SEALED")
+	}
+}

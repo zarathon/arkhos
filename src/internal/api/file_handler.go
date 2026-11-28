@@ -171,11 +171,22 @@ func (h *FileHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		customMeta = obj
 	}
 
+	var retainDaysPtr *int
+	if rawRetain := strings.TrimSpace(r.Header.Get("X-Retain-Days")); rawRetain != "" {
+		days, err := strconv.Atoi(rawRetain)
+		if err != nil || days <= 0 {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "X-Retain-Days must be a positive integer")
+			return
+		}
+		retainDaysPtr = &days
+	}
+
 	file, err := h.svc.UploadStream(r.Context(), service.UploadInput{
 		Client:         client,
 		Principal:      principal,
 		RawLogicalPath: rawLogicalPath,
 		CustomMetadata: customMeta,
+		RetainDays:     retainDaysPtr,
 		Body:           r.Body,
 	})
 	if err != nil {
@@ -219,6 +230,52 @@ func (h *FileHandler) GetMetadata(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+
+	writeJSON(w, http.StatusOK, file)
+}
+
+// DeleteFile handles DELETE /v1/files/{file_id}?shred=false|true.
+func (h *FileHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
+	principal, okP := auth.PrincipalFromContext(r.Context())
+	client, okC := auth.ClientFromContext(r.Context())
+	if !okP || !okC {
+		writeDomainError(w, domain.ErrUnauthorized)
+		return
+	}
+
+	fileID, err := uuid.Parse(r.PathValue("file_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_FILE_ID", "file_id must be a valid UUID")
+		return
+	}
+
+	shred := false
+	if rawShred := strings.TrimSpace(r.URL.Query().Get("shred")); rawShred != "" {
+		parsed, err := strconv.ParseBool(rawShred)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "shred query parameter must be true or false")
+			return
+		}
+		shred = parsed
+	}
+
+	file, err := h.svc.DeleteFile(r.Context(), client, principal, fileID, shred)
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "file delete failed",
+			slog.String("client_id", client.ID.String()),
+			slog.String("file_id", fileID.String()),
+			slog.Bool("shred", shred),
+		)
+		writeDomainError(w, err)
+		return
+	}
+
+	h.logger.InfoContext(r.Context(), "file deleted",
+		slog.String("client_id", client.ID.String()),
+		slog.String("file_id", file.ID.String()),
+		slog.Bool("shred", shred),
+		slog.String("status", string(file.Status)),
+	)
 
 	writeJSON(w, http.StatusOK, file)
 }

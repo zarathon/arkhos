@@ -60,6 +60,7 @@ type PresignUploadResult struct {
 type PresignService struct {
 	files          PresignFileStore
 	clients        ClientStore
+	policies       PolicyReader
 	kmsProvider    kms.KMSProvider
 	storageFactory *storage.Factory
 	now            func() time.Time
@@ -79,6 +80,12 @@ func NewPresignService(
 		storageFactory: storageFactory,
 		now:            time.Now,
 	}
+}
+
+// WithPolicyStore attaches a PolicyReader to enforce longest-prefix path policies during presigned uploads.
+func (s *PresignService) WithPolicyStore(policies PolicyReader) *PresignService {
+	s.policies = policies
+	return s
 }
 
 // SetClock overrides the wall-clock time source for testing.
@@ -132,6 +139,40 @@ func (s *PresignService) CreatePresignedUpload(ctx context.Context, in PresignUp
 	contentType := strings.TrimSpace(in.ContentType)
 	if contentType == "" {
 		contentType = "application/octet-stream"
+	}
+
+	now := s.now().UTC()
+	var retainUntil, fileExpiresAt *time.Time
+	if s.policies != nil {
+		policies, err := s.policies.ListByClient(ctx, in.Client.ID)
+		if err != nil {
+			return nil, err
+		}
+		matchedPolicy := domain.ResolveLongestPrefixPolicy(policies, cleanPath)
+		rt, exp, err := domain.ValidateAgainstPolicy(
+			matchedPolicy,
+			domain.UploadModePresignedCloud,
+			in.SizeBytes,
+			contentType,
+			now,
+		)
+		if err != nil {
+			return nil, err
+		}
+		retainUntil = rt
+		fileExpiresAt = exp
+	}
+
+	if in.Client.StorageQuotaBytes != nil {
+		if usageReader, ok := s.files.(StorageUsageReader); ok {
+			usedBytes, err := usageReader.SumClientStoredBytes(ctx, in.Client.ID)
+			if err != nil {
+				return nil, err
+			}
+			if usedBytes+in.SizeBytes > *in.Client.StorageQuotaBytes {
+				return nil, fmt.Errorf("service: client storage quota exceeded: %w", domain.ErrForbidden)
+			}
+		}
 	}
 
 	version := 1
@@ -189,6 +230,8 @@ func (s *PresignService) CreatePresignedUpload(ctx context.Context, in PresignUp
 		Status:             domain.FileStatusPendingUpload,
 		UploadExpiresAt:    &expiresAt,
 		CustomMetadata:     meta,
+		RetainUntil:        retainUntil,
+		ExpiresAt:          fileExpiresAt,
 	}
 
 	if err := s.files.Create(ctx, file); err != nil {
@@ -281,6 +324,25 @@ func (s *PresignService) ConfirmUpload(
 			stat.SizeBytes,
 			domain.ErrUnprocessable,
 		)
+	}
+
+	if s.policies != nil && stat.ContentType != "" {
+		policies, polErr := s.policies.ListByClient(ctx, client.ID)
+		if polErr != nil {
+			return nil, polErr
+		}
+		matchedPolicy := domain.ResolveLongestPrefixPolicy(policies, file.LogicalPath)
+		if _, _, vErr := domain.ValidateAgainstPolicy(
+			matchedPolicy,
+			domain.UploadModePresignedCloud,
+			stat.SizeBytes,
+			stat.ContentType,
+			now,
+		); vErr != nil {
+			_ = prov.Delete(ctx, client.BucketName, file.StorageObjectKey)
+			_ = s.files.UpdateStatusAndETag(ctx, file.ID, domain.FileStatusCorrupted, "", nil)
+			return nil, fmt.Errorf("service: uploaded object violated path policy (%v): %w", vErr, domain.ErrUnprocessable)
+		}
 	}
 
 	if err := s.files.UpdateStatusAndETag(ctx, file.ID, domain.FileStatusSealed, stat.ETag, &now); err != nil {

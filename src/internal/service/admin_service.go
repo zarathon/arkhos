@@ -27,6 +27,23 @@ type APIKeyStore interface {
 	Create(ctx context.Context, key *domain.APIKey) error
 }
 
+// PolicyStore defines persistence operations required by AdminService for path policies.
+type PolicyStore interface {
+	Upsert(ctx context.Context, policy *domain.PathPolicy) error
+	ListByClient(ctx context.Context, clientID uuid.UUID) ([]*domain.PathPolicy, error)
+}
+
+// UpsertPathPolicyInput holds request parameters for creating or updating a client path policy.
+type UpsertPathPolicyInput struct {
+	ClientID          uuid.UUID
+	PathPrefix        string
+	UploadMode        *domain.UploadMode
+	MaxFileSizeBytes  *int64
+	AllowedMimeTypes  []string
+	RetentionDays     *int
+	DefaultTTLSeconds *int
+}
+
 // CreateClientInput holds request parameters for onboarding a new tenant client.
 type CreateClientInput struct {
 	Slug              string
@@ -58,10 +75,11 @@ type IssuedAPIKey struct {
 	PlaintextKey string `json:"api_key"`
 }
 
-// AdminService orchestrates client onboarding and credential management.
+// AdminService orchestrates client onboarding, credentials, and path policy management.
 type AdminService struct {
 	clients        ClientStore
 	apiKeys        APIKeyStore
+	policies       PolicyStore
 	kmsProvider    kms.KMSProvider
 	storageFactory *storage.Factory
 }
@@ -79,6 +97,12 @@ func NewAdminService(
 		kmsProvider:    kmsProvider,
 		storageFactory: storageFactory,
 	}
+}
+
+// WithPolicyStore attaches a PolicyStore to enable client path policy management.
+func (s *AdminService) WithPolicyStore(policies PolicyStore) *AdminService {
+	s.policies = policies
+	return s
 }
 
 // CreateClient validates input, generates and wraps a 32-byte KEK, optionally ensures the bucket, and persists the client.
@@ -272,4 +296,89 @@ func (s *AdminService) CreateAPIKey(ctx context.Context, in CreateAPIKeyInput) (
 		APIKey:       apiKey,
 		PlaintextKey: plaintextKey,
 	}, nil
+}
+
+// UpsertPathPolicy validates and persists a per-prefix path policy for an existing client.
+func (s *AdminService) UpsertPathPolicy(ctx context.Context, in UpsertPathPolicyInput) (*domain.PathPolicy, error) {
+	if s.policies == nil {
+		return nil, fmt.Errorf("service: policy store is not configured: %w", domain.ErrNotSupported)
+	}
+	if in.ClientID == uuid.Nil {
+		return nil, fmt.Errorf("service: client_id is required: %w", domain.ErrInvalidInput)
+	}
+
+	normalizedPrefix, err := domain.NormalizePolicyPrefix(in.PathPrefix)
+	if err != nil {
+		return nil, err
+	}
+
+	var modePtr *domain.UploadMode
+	if in.UploadMode != nil && *in.UploadMode != "" {
+		if !in.UploadMode.IsValid() {
+			return nil, fmt.Errorf("service: invalid upload_mode %q: %w", *in.UploadMode, domain.ErrInvalidInput)
+		}
+		m := *in.UploadMode
+		modePtr = &m
+	}
+
+	if in.MaxFileSizeBytes != nil && *in.MaxFileSizeBytes <= 0 {
+		return nil, fmt.Errorf("service: max_file_size_bytes must be positive: %w", domain.ErrInvalidInput)
+	}
+	if in.RetentionDays != nil && *in.RetentionDays <= 0 {
+		return nil, fmt.Errorf("service: retention_days must be positive: %w", domain.ErrInvalidInput)
+	}
+	if in.DefaultTTLSeconds != nil && *in.DefaultTTLSeconds <= 0 {
+		return nil, fmt.Errorf("service: default_ttl_seconds must be positive: %w", domain.ErrInvalidInput)
+	}
+
+	var cleanMimes []string
+	if len(in.AllowedMimeTypes) > 0 {
+		cleanMimes = make([]string, 0, len(in.AllowedMimeTypes))
+		for _, m := range in.AllowedMimeTypes {
+			trimmed := strings.ToLower(strings.TrimSpace(m))
+			if trimmed == "" {
+				return nil, fmt.Errorf("service: empty mime type in allowed_mime_types: %w", domain.ErrInvalidInput)
+			}
+			cleanMimes = append(cleanMimes, trimmed)
+		}
+	}
+
+	if _, err := s.clients.GetByID(ctx, in.ClientID); err != nil {
+		return nil, err
+	}
+
+	policyID, err := uuid.NewV7()
+	if err != nil {
+		return nil, fmt.Errorf("service: generate policy UUIDv7: %w", err)
+	}
+
+	policy := &domain.PathPolicy{
+		ID:                policyID,
+		ClientID:          in.ClientID,
+		PathPrefix:        normalizedPrefix,
+		UploadMode:        modePtr,
+		MaxFileSizeBytes:  in.MaxFileSizeBytes,
+		AllowedMimeTypes:  cleanMimes,
+		RetentionDays:     in.RetentionDays,
+		DefaultTTLSeconds: in.DefaultTTLSeconds,
+	}
+
+	if err := s.policies.Upsert(ctx, policy); err != nil {
+		return nil, err
+	}
+	return policy, nil
+}
+
+// ListPathPolicies returns all path policies configured for an existing client.
+func (s *AdminService) ListPathPolicies(ctx context.Context, clientID uuid.UUID) ([]*domain.PathPolicy, error) {
+	if s.policies == nil {
+		return nil, fmt.Errorf("service: policy store is not configured: %w", domain.ErrNotSupported)
+	}
+	if clientID == uuid.Nil {
+		return nil, fmt.Errorf("service: client_id is required: %w", domain.ErrInvalidInput)
+	}
+	if _, err := s.clients.GetByID(ctx, clientID); err != nil {
+		return nil, err
+	}
+	return s.policies.ListByClient(ctx, clientID)
 }

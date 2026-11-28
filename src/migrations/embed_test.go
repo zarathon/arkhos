@@ -78,4 +78,23 @@ func TestEmbeddedMigrationsContainCoreSchema(t *testing.T) {
 			t.Errorf("%s missing expected index DDL fragment %q", j2Up, want)
 		}
 	}
+
+	const j4Up = "000003_client_path_policies.up.sql"
+	const j4Down = "000003_client_path_policies.down.sql"
+	if !found[j4Up] || !found[j4Down] {
+		t.Fatalf("missing Journey 4 migration files (%s / %s)", j4Up, j4Down)
+	}
+	j4UpBytes, err := fs.ReadFile(migrations.FS, j4Up)
+	if err != nil {
+		t.Fatalf("read %s: %v", j4Up, err)
+	}
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS client_path_policies",
+		"uq_client_path_policies_client_prefix",
+		"idx_client_path_policies_client_id",
+	} {
+		if !strings.Contains(string(j4UpBytes), want) {
+			t.Errorf("%s missing expected DDL fragment %q", j4Up, want)
+		}
+	}
 }

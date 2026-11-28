@@ -7,10 +7,10 @@ import (
 	"github.com/zarathon/arkhos/internal/auth"
 )
 
-// NewRouter wires all Journey 1, Journey 2, and Journey 3 HTTP endpoints and authentication middlewares.
+// NewRouter wires all Journey 1-4 HTTP endpoints and authentication middlewares.
 func NewRouter(
 	adminAuth *auth.AdminAuthenticator,
-	apiKeyAuth *auth.APIKeyAuthenticator,
+	clientAuth auth.RequestAuthenticator,
 	adminHandler *AdminHandler,
 	fileHandler *FileHandler,
 	logger *slog.Logger,
@@ -27,7 +27,7 @@ func NewRouter(
 
 	requireClientAuth := func(next http.HandlerFunc) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			principal, client, err := apiKeyAuth.AuthenticateRequest(r)
+			principal, client, err := clientAuth.AuthenticateRequest(r)
 			if err != nil {
 				logger.WarnContext(r.Context(), "client authentication failed",
 					slog.String("method", r.Method),
@@ -43,12 +43,15 @@ func NewRouter(
 
 	mux.Handle("POST /v1/admin/clients", requireAdmin(http.HandlerFunc(adminHandler.CreateClient)))
 	mux.Handle("POST /v1/admin/clients/{client_id}/api-keys", requireAdmin(http.HandlerFunc(adminHandler.CreateAPIKey)))
+	mux.Handle("POST /v1/admin/clients/{client_id}/path-policies", requireAdmin(http.HandlerFunc(adminHandler.UpsertPathPolicy)))
+	mux.Handle("GET /v1/admin/clients/{client_id}/path-policies", requireAdmin(http.HandlerFunc(adminHandler.ListPathPolicies)))
 
 	mux.Handle("POST /v1/files/upload", requireClientAuth(fileHandler.Upload))
 	mux.Handle("POST /v1/files/presign-upload", requireClientAuth(fileHandler.PresignUpload))
 	mux.Handle("POST /v1/files/{file_id}/confirm", requireClientAuth(fileHandler.ConfirmUpload))
 	mux.Handle("GET /v1/files", requireClientAuth(fileHandler.ListFiles))
 	mux.Handle("GET /v1/files/{file_id}", requireClientAuth(fileHandler.GetMetadata))
+	mux.Handle("DELETE /v1/files/{file_id}", requireClientAuth(fileHandler.DeleteFile))
 	mux.Handle("GET /v1/files/{file_id}/content", requireClientAuth(fileHandler.DownloadContent))
 	mux.Handle("POST /v1/files/{file_id}/presign-download", requireClientAuth(fileHandler.PresignDownload))
 	mux.HandleFunc("GET /v1/files/{file_id}/download", fileHandler.DownloadWithToken)

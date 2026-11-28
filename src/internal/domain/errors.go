@@ -14,4 +14,5 @@ var (
 	ErrCorrupted           = errors.New("corrupted data")
 	ErrNotSupported        = errors.New("not supported")
 	ErrRangeNotSatisfiable = errors.New("requested range not satisfiable")
+	ErrWORMLocked          = errors.New("file is locked by WORM retention policy")
 )
