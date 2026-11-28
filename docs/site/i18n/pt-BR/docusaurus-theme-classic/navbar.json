@@ -23,6 +23,10 @@
     "message": "SDK Go",
     "description": "Navbar item with label Go SDK"
   },
+  "item.label.K8s & Deployment": {
+    "message": "K8s & Deploy",
+    "description": "Navbar item with label K8s & Deployment"
+  },
   "item.label.GitHub": {
     "message": "GitHub",
     "description": "Navbar item with label GitHub"

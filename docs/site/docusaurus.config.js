@@ -90,6 +90,11 @@ const config = {
             position: 'left',
           },
           {
+            to: '/deployment',
+            label: 'K8s & Deployment',
+            position: 'left',
+          },
+          {
             type: 'localeDropdown',
             position: 'right',
           },

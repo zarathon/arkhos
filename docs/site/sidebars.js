@@ -28,6 +28,11 @@ const sidebars = {
       id: 'go-sdk',
       label: 'Go Client SDK & Demo App',
     },
+    {
+      type: 'doc',
+      id: 'deployment',
+      label: 'Installation & K8s Deployment',
+    },
   ],
 };
 
