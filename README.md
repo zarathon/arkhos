@@ -81,6 +81,7 @@ All project documentation and specifications live in [`docs/`](docs/):
 - **[Glossary of Concepts & Acronyms (`docs/GLOSSARIO.md`)](docs/GLOSSARIO.md)** — Beginner-friendly explanation of cryptographic/architectural concepts and an A–Z acronym dictionary for open-source contributors.
 - **[Market & Architecture Analysis (`docs/ANALISE_MERCADO_E_ARQUITETURA.md`)](docs/ANALISE_MERCADO_E_ARQUITETURA.md)** — Benchmarks and cryptographic design references.
 - **[Postman Collection (`docs/arkhos.postman_collection.json`)](docs/arkhos.postman_collection.json)** — Ready-to-import Postman collection covering all 17 endpoints across Journeys 1–5.
+- **[Sample Web Client Evidence Report (`docs/RELATORIO_EVIDENCIAS_DEMO.md`)](docs/RELATORIO_EVIDENCIAS_DEMO.md)** — End-to-end visual walkthrough and cryptographic evidence report for `arkhos-demo` on `LOCAL_DISK`.
 - **[Agent & Engineering Guidelines (`AGENTS.md`)](AGENTS.md)** — Strict directory responsibilities, architectural invariants, and Go coding standards.
 
 ---
