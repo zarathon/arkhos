@@ -25,12 +25,14 @@
 docker compose -f iac/docker-compose.yml up -d
 ```
 
-### 2. Build `arkhos` and `arkhosctl`
+### 2. Build `arkhos`, `arkhosctl`, and `arkhos-demo`
 
 ```bash
 cd src
 go build -o ../dist/arkhos ./cmd/arkhos
 go build -o ../dist/arkhosctl ./cmd/arkhosctl
+go build -o ../dist/arkhos-demo ./cmd/arkhos-demo
+cd ..
 ```
 
 ### 3. Run the Arkhos Server
@@ -70,19 +72,47 @@ export ARKHOS_ADMIN_TOKEN="arkhos-dev-admin-token"
 ./dist/arkhosctl audit verify --chain-key SYSTEM
 ```
 
+### 5. Run the Sample Web Client Application (`arkhos-demo`)
+
+Arkhos includes a reference web application (`cmd/arkhos-demo`) that consumes the Go client SDK (`pkg/arkhos`) and showcases `LOCAL_DISK` storage with $O(1)$ RAM streaming uploads, document listing/filtering, version history, temporary stateless `HMAC-SHA256` download links, Crypto-Shredding, and live Hash-Chained Audit Log verification.
+
+When started without an explicit `ARKHOS_API_KEY`, `arkhos-demo` automatically onboards a `LOCAL_DISK` client and provisions an API key on the running Arkhos server:
+
+```bash
+export ARKHOS_SERVER_URL="http://127.0.0.1:8080"
+export ARKHOS_ADMIN_TOKEN="arkhos-dev-admin-token"
+export DEMO_PORT=3000
+
+./dist/arkhos-demo
+# Open http://127.0.0.1:3000 in your browser
+```
+
+### 6. Run the Bilingual Client Documentation Portal (`Docusaurus`)
+
+The repository includes a bilingual (**English `en`** and **Português `pt-BR`**) client and operations documentation portal in [`docs/site/`](docs/site/) covering onboarding, multi-cloud configuration, 6 client use cases, REST API reference with `cURL` examples, the Go SDK, and **Standalone (`systemd` / Docker) & Cloud / Kubernetes (EKS / GKE / AKS)** deployment guides:
+
+```bash
+cd docs/site
+npm install
+npm run build
+npx docusaurus serve --port 4000 --host 127.0.0.1
+# English:   http://127.0.0.1:4000/
+# Português: http://127.0.0.1:4000/pt-BR/
+```
+
 ---
 
 ## Documentation
 
 All project documentation and specifications live in [`docs/`](docs/):
 
+- **[Docusaurus Client & Deployment Portal (`docs/site/`)](docs/site/)** — Bilingual (`en` and `pt-BR`) client integration & operations portal covering onboarding, multi-cloud configuration, 6 client use cases, REST API reference with `cURL` examples, the Go SDK, and **Standalone & Kubernetes (EKS/GKE/AKS)** deployment guides.
 - **[Product Requirements Document (`docs/PRD.md`)](docs/PRD.md)** — Complete specification structured around 5 Evolutionary Journeys (`J1`–`J5`), API contracts, binary format, and PostgreSQL schema (`UUIDv7`).
 - **[Implementation Plan (`docs/PLANO_IMPLEMENTACAO.md`)](docs/PLANO_IMPLEMENTACAO.md)** — Step-by-step TDD engineering tasks, parallelism waves, and Definition of Done (DoD) per journey.
 - **[Glossary of Concepts & Acronyms (`docs/GLOSSARIO.md`)](docs/GLOSSARIO.md)** — Beginner-friendly explanation of cryptographic/architectural concepts and an A–Z acronym dictionary for open-source contributors.
 - **[Market & Architecture Analysis (`docs/ANALISE_MERCADO_E_ARQUITETURA.md`)](docs/ANALISE_MERCADO_E_ARQUITETURA.md)** — Benchmarks and cryptographic design references.
 - **[Postman Collection (`docs/arkhos.postman_collection.json`)](docs/arkhos.postman_collection.json)** — Ready-to-import Postman collection covering all 17 endpoints across Journeys 1–5.
 - **[Sample Web Client Evidence Report (`docs/DEMO_EVIDENCE_REPORT.md`)](docs/DEMO_EVIDENCE_REPORT.md)** ([PT-BR (`docs/RELATORIO_EVIDENCIAS_DEMO.md`)](docs/RELATORIO_EVIDENCIAS_DEMO.md)) — End-to-end visual walkthrough and cryptographic evidence report for `arkhos-demo` on `LOCAL_DISK`.
-- **[Docusaurus Client Documentation Site (`docs/site/`)](docs/site/)** — Bilingual (`en` and `pt-BR`) client & integration portal covering onboarding, multi-cloud configuration, 6 client use cases, REST API reference with `cURL` examples, and the Go SDK (`cd docs/site && npm install && npm run build`).
 - **[Agent & Engineering Guidelines (`AGENTS.md`)](AGENTS.md)** — Strict directory responsibilities, architectural invariants, and Go coding standards.
 
 ---
@@ -95,7 +125,8 @@ arkhos/
 ├── LICENSE              # Apache License 2.0
 ├── NOTICE               # Apache 2.0 attribution notice
 ├── README.md            # Project overview and quickstart
-├── docs/                # PRD, Implementation Plan, Glossary, Market Analysis & Postman Collection
+├── docs/                # PRD, Implementation Plan, Glossary, Evidence Reports & Docusaurus Site
+│   └── site/            # Bilingual (EN / PT-BR) Docusaurus client & K8s deployment portal
 ├── iac/                 # Local Docker Compose, multi-stage Dockerfile & OpenTofu (iac/tofu/)
 ├── src/                 # Go source code (module github.com/zarathon/arkhos)
 │   ├── cmd/arkhos/      # Main HTTP server & background Reconciler Worker
