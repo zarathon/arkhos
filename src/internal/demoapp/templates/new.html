@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{.Title}}</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-hover: #334155;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-dark: #0284c7;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding-bottom: 3rem;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 1rem 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+    .brand { display: flex; align-items: center; gap: 0.75rem; }
+    .brand h1 { font-size: 1.25rem; font-weight: 700; color: var(--text); }
+    .badge {
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      font-size: 0.75rem;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      font-family: monospace;
+    }
+    nav { display: flex; gap: 0.75rem; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.55rem 1.1rem;
+      border-radius: 0.375rem;
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+    }
+    .btn:hover { background: var(--surface-hover); }
+    .btn-primary {
+      background: var(--accent-dark);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: #0369a1; }
+    main { max-width: 760px; margin: 2rem auto; padding: 0 1.5rem; }
+    .alert-error {
+      padding: 0.85rem 1.15rem;
+      border-radius: 0.5rem;
+      margin-bottom: 1.25rem;
+      background: rgba(239, 68, 68, 0.15);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      padding: 1.75rem;
+    }
+    .card h2 { font-size: 1.2rem; margin-bottom: 0.35rem; }
+    .subtitle { font-size: 0.875rem; color: var(--muted); margin-bottom: 1.5rem; }
+    .form-group { margin-bottom: 1.25rem; }
+    .form-group label {
+      display: block;
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin-bottom: 0.4rem;
+    }
+    .hint { font-size: 0.78rem; color: var(--muted); margin-top: 0.25rem; }
+    input[type="text"], input[type="number"], input[type="file"], select, textarea {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.6rem 0.8rem;
+      border-radius: 0.375rem;
+      font-size: 0.9rem;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1rem;
+    }
+    .form-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.75rem;
+      margin-top: 1.5rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Arkhos Document Vault Portal</h1>
+      <span class="badge">LOCAL_DISK</span>
+      <span class="badge">AES-256-GCM Stream</span>
+    </div>
+    <nav>
+      <a href="/" class="btn">Documents List</a>
+      <a href="/documents/new" class="btn btn-primary">+ Register New Document</a>
+    </nav>
+  </header>
+
+  <main>
+    {{if .ErrorMessage}}
+      <div class="alert-error">{{.ErrorMessage}}</div>
+    {{end}}
+
+    <div class="card">
+      <h2>Register &amp; Encrypt New Document</h2>
+      <p class="subtitle">
+        Your file is streamed in constant O(1) RAM directly to Arkhos, inspected via Magic Bytes, hashed with SHA-256 on-the-fly, and encrypted in 4 MB AES-256-GCM chunks using an ephemeral per-file DEK.
+      </p>
+
+      <form method="POST" action="/documents" enctype="multipart/form-data">
+        <div class="grid-2">
+          <div class="form-group">
+            <label for="folder">Logical Folder / Partition</label>
+            <input type="text" id="folder" name="folder" value="financeiro/2026/11" placeholder="e.g. financeiro/2026/11 or contratos/rh">
+            <div class="hint">Free logical folder hierarchy inside the client's Big Bucket.</div>
+          </div>
+
+          <div class="form-group">
+            <label for="category">Category (JSONB Metadata)</label>
+            <select id="category" name="category">
+              <option value="invoice">Invoice (Nota Fiscal)</option>
+              <option value="contract">Legal Contract</option>
+              <option value="hr">HR / Payroll</option>
+              <option value="report">Technical Report</option>
+              <option value="general">General Document</option>
+            </select>
+            <div class="hint">Indexed in PostgreSQL GIN custom_metadata.</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="form-group">
+            <label for="author">Author / Department</label>
+            <input type="text" id="author" name="author" placeholder="e.g. Billing Team">
+          </div>
+
+          <div class="form-group">
+            <label for="retain_days">WORM Retention Lock (Days, Optional)</label>
+            <input type="number" id="retain_days" name="retain_days" min="0" max="3650" placeholder="0 (no WORM lock)">
+            <div class="hint">If &gt; 0, prevents any deletion or shredding with HTTP 423 Locked.</div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="description">Document Description / Notes</label>
+          <input type="text" id="description" name="description" placeholder="Optional metadata description">
+        </div>
+
+        <div class="form-group">
+          <label for="file">Document File *</label>
+          <input type="file" id="file" name="file" required>
+          <div class="hint">Uploading a file to an existing logical path automatically creates a new immutable version (v2, v3...).</div>
+        </div>
+
+        <div class="form-actions">
+          <a href="/" class="btn">Cancel</a>
+          <button type="submit" class="btn btn-primary">Encrypt &amp; Upload to Arkhos</button>
+        </div>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

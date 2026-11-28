@@ -98,11 +98,12 @@ arkhos/
 ├── src/                 # Go source code (module github.com/zarathon/arkhos)
 │   ├── cmd/arkhos/      # Main HTTP server & background Reconciler Worker
 │   ├── cmd/arkhosctl/   # Administrative CLI
-│   ├── internal/        # Domain packages (api, auth, config, crypto, domain, kms, repository, service, storage, worker)
+│   ├── cmd/arkhos-demo/ # Sample web client application consuming pkg/arkhos on LOCAL_DISK
+│   ├── internal/        # Domain packages (api, auth, config, crypto, demoapp, domain, kms, repository, service, storage, worker)
 │   ├── migrations/      # Embedded PostgreSQL SQL migrations (000001..000004)
 │   ├── pkg/arkhos/      # Exportable Go client SDK
 │   └── tests/e2e/       # Multi-tier End-to-End integration test suite
-└── dist/                # Compiled binaries (dist/arkhos, dist/arkhosctl)
+└── dist/                # Compiled binaries (dist/arkhos, dist/arkhosctl, dist/arkhos-demo)
 ```
 
 ---
