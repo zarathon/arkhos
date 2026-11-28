@@ -422,3 +422,148 @@ func TestPresignServiceCreateConfirmAndReconcile(t *testing.T) {
 	}
 	_ = io.Discard
 }
+
+type staticPolicyReader struct {
+	policies []*domain.PathPolicy
+}
+
+func (s *staticPolicyReader) ListByClient(_ context.Context, _ uuid.UUID) ([]*domain.PathPolicy, error) {
+	return s.policies, nil
+}
+
+func (m *memFileStore) SumClientStoredBytes(_ context.Context, clientID uuid.UUID) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var total int64
+	for _, f := range m.files {
+		if f.ClientID == clientID && (f.Status == domain.FileStatusSealed || f.Status == domain.FileStatusPendingUpload) {
+			total += f.SizeStoredBytes
+		}
+	}
+	return total, nil
+}
+
+func TestPresignServicePolicyAndQuotaEnforcement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	masterKey := make([]byte, 32)
+	for i := range masterKey {
+		masterKey[i] = byte(i + 7)
+	}
+	kmsProv, err := kms.NewInternalMasterProvider(masterKey)
+	if err != nil {
+		t.Fatalf("NewInternalMasterProvider: %v", err)
+	}
+	defer kmsProv.Close()
+
+	factory := storage.NewFactory(t.TempDir())
+	fileStore := newMemFileStore()
+	clientStore := newMemClientStore()
+
+	streamOnly := domain.UploadModeStreamEnvelope
+	maxBytes := int64(500)
+	retainDays := 7
+	ttlSec := 3600
+
+	policies := &staticPolicyReader{
+		policies: []*domain.PathPolicy{
+			{
+				PathPrefix: "confidencial/",
+				UploadMode: &streamOnly,
+			},
+			{
+				PathPrefix:        "media/",
+				MaxFileSizeBytes:  &maxBytes,
+				AllowedMimeTypes:  []string{"video/mp4"},
+				RetentionDays:     &retainDays,
+				DefaultTTLSeconds: &ttlSec,
+			},
+		},
+	}
+
+	presignSvc := service.NewPresignService(fileStore, clientStore, kmsProv, factory).
+		WithPolicyStore(policies)
+	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
+	presignSvc.SetClock(func() time.Time { return now })
+
+	clientID, _ := uuid.NewV7()
+	credsBytes, _ := json.Marshal(map[string]any{
+		"endpoint_url": "http://127.0.0.1:10000",
+	})
+	credsEnc, _ := kmsProv.WrapKEK(ctx, "v1", credsBytes, clientID[:])
+	quota := int64(600)
+	azClient := &domain.Client{
+		ID:                  clientID,
+		Slug:                "policy-az",
+		Name:                "Policy Azure",
+		Status:              domain.ClientStatusActive,
+		CloudProvider:       domain.CloudProviderAzureBlob,
+		BucketName:          "policy-az-container",
+		CloudCredentialsEnc: credsEnc,
+		DefaultUploadMode:   domain.UploadModePresignedCloud,
+		KMSProvider:         domain.KMSProviderInternalMasterKey,
+		KMSKeyRef:           "v1",
+		StorageQuotaBytes:   &quota,
+	}
+	_ = clientStore.Create(ctx, azClient)
+
+	principal := domain.Principal{
+		ClientID:            azClient.ID,
+		Actor:               "jwt:svc",
+		Scopes:              []string{domain.ScopePresignUpload},
+		AllowedPathPrefixes: []string{"*"},
+	}
+
+	// 1. STREAM_ENVELOPE-only prefix rejects PRESIGNED_CLOUD with ErrForbidden.
+	if _, err := presignSvc.CreatePresignedUpload(ctx, service.PresignUploadInput{
+		Client:         azClient,
+		Principal:      principal,
+		RawLogicalPath: "confidencial/secret.pdf",
+		ContentType:    "application/pdf",
+		SizeBytes:      100,
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("STREAM_ENVELOPE-only prefix err = %v, want ErrForbidden", err)
+	}
+
+	// 2. Disallowed MIME type under media/ rejected with ErrInvalidInput.
+	if _, err := presignSvc.CreatePresignedUpload(ctx, service.PresignUploadInput{
+		Client:         azClient,
+		Principal:      principal,
+		RawLogicalPath: "media/doc.pdf",
+		ContentType:    "application/pdf",
+		SizeBytes:      100,
+	}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("disallowed mime err = %v, want ErrInvalidInput", err)
+	}
+
+	// 3. Valid presign upload under media/ inherits retain_until and expires_at.
+	res, err := presignSvc.CreatePresignedUpload(ctx, service.PresignUploadInput{
+		Client:         azClient,
+		Principal:      principal,
+		RawLogicalPath: "media/clip1.mp4",
+		ContentType:    "video/mp4",
+		SizeBytes:      400,
+	})
+	if err != nil {
+		t.Fatalf("CreatePresignedUpload(valid): %v", err)
+	}
+	stored, _ := fileStore.GetByID(ctx, res.FileID)
+	if stored.RetainUntil == nil || !stored.RetainUntil.Equal(now.AddDate(0, 0, 7)) {
+		t.Fatalf("RetainUntil = %v, want %v", stored.RetainUntil, now.AddDate(0, 0, 7))
+	}
+	if stored.ExpiresAt == nil || !stored.ExpiresAt.Equal(now.Add(3600*time.Second)) {
+		t.Fatalf("ExpiresAt = %v, want %v", stored.ExpiresAt, now.Add(3600*time.Second))
+	}
+
+	// 4. Second upload (400 + 300 > 600 quota) rejected with ErrForbidden.
+	if _, err := presignSvc.CreatePresignedUpload(ctx, service.PresignUploadInput{
+		Client:         azClient,
+		Principal:      principal,
+		RawLogicalPath: "media/clip2.mp4",
+		ContentType:    "video/mp4",
+		SizeBytes:      300,
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("quota overflow err = %v, want ErrForbidden", err)
+	}
+}

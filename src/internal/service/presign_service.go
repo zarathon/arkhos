@@ -60,8 +60,10 @@ type PresignUploadResult struct {
 type PresignService struct {
 	files          PresignFileStore
 	clients        ClientStore
+	policies       PolicyReader
 	kmsProvider    kms.KMSProvider
 	storageFactory *storage.Factory
+	audit          AuditRecorder
 	now            func() time.Time
 }
 
@@ -79,6 +81,18 @@ func NewPresignService(
 		storageFactory: storageFactory,
 		now:            time.Now,
 	}
+}
+
+// WithPolicyStore attaches a PolicyReader to enforce longest-prefix path policies during presigned uploads.
+func (s *PresignService) WithPolicyStore(policies PolicyReader) *PresignService {
+	s.policies = policies
+	return s
+}
+
+// WithAuditRecorder attaches an immutable hash-chained audit recorder to PresignService.
+func (s *PresignService) WithAuditRecorder(recorder AuditRecorder) *PresignService {
+	s.audit = recorder
+	return s
 }
 
 // SetClock overrides the wall-clock time source for testing.
@@ -132,6 +146,40 @@ func (s *PresignService) CreatePresignedUpload(ctx context.Context, in PresignUp
 	contentType := strings.TrimSpace(in.ContentType)
 	if contentType == "" {
 		contentType = "application/octet-stream"
+	}
+
+	now := s.now().UTC()
+	var retainUntil, fileExpiresAt *time.Time
+	if s.policies != nil {
+		policies, err := s.policies.ListByClient(ctx, in.Client.ID)
+		if err != nil {
+			return nil, err
+		}
+		matchedPolicy := domain.ResolveLongestPrefixPolicy(policies, cleanPath)
+		rt, exp, err := domain.ValidateAgainstPolicy(
+			matchedPolicy,
+			domain.UploadModePresignedCloud,
+			in.SizeBytes,
+			contentType,
+			now,
+		)
+		if err != nil {
+			return nil, err
+		}
+		retainUntil = rt
+		fileExpiresAt = exp
+	}
+
+	if in.Client.StorageQuotaBytes != nil {
+		if usageReader, ok := s.files.(StorageUsageReader); ok {
+			usedBytes, err := usageReader.SumClientStoredBytes(ctx, in.Client.ID)
+			if err != nil {
+				return nil, err
+			}
+			if usedBytes+in.SizeBytes > *in.Client.StorageQuotaBytes {
+				return nil, fmt.Errorf("service: client storage quota exceeded: %w", domain.ErrForbidden)
+			}
+		}
 	}
 
 	version := 1
@@ -189,11 +237,23 @@ func (s *PresignService) CreatePresignedUpload(ctx context.Context, in PresignUp
 		Status:             domain.FileStatusPendingUpload,
 		UploadExpiresAt:    &expiresAt,
 		CustomMetadata:     meta,
+		RetainUntil:        retainUntil,
+		ExpiresAt:          fileExpiresAt,
 	}
 
 	if err := s.files.Create(ctx, file); err != nil {
 		return nil, err
 	}
+
+	clientIDCopy := in.Client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, in.Client.ID.String(), &clientIDCopy, in.Principal.Actor, domain.AuditActionFilePresigned, &fileIDCopy, map[string]any{
+		"logical_path":   file.LogicalPath,
+		"version":        file.Version,
+		"size_bytes":     file.SizePlaintextBytes,
+		"cloud_provider": string(in.Client.CloudProvider),
+		"upload_mode":    string(file.UploadMode),
+	})
 
 	reqHeaders := presigned.RequiredHeaders
 	if reqHeaders == nil {
@@ -275,6 +335,15 @@ func (s *PresignService) ConfirmUpload(
 	if !deadlineOK || !sizeOK {
 		_ = prov.Delete(ctx, client.BucketName, file.StorageObjectKey)
 		_ = s.files.UpdateStatusAndETag(ctx, file.ID, domain.FileStatusCorrupted, "", nil)
+		clientIDCopy := client.ID
+		fileIDCopy := file.ID
+		RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, principal.Actor, domain.AuditActionFileCorrupted, &fileIDCopy, map[string]any{
+			"logical_path":        file.LogicalPath,
+			"expected_size_bytes": file.SizePlaintextBytes,
+			"actual_size_bytes":   stat.SizeBytes,
+			"deadline_ok":         deadlineOK,
+			"size_ok":             sizeOK,
+		})
 		return nil, fmt.Errorf(
 			"service: uploaded object violated size or deadline policy (expected %d bytes, got %d): %w",
 			file.SizePlaintextBytes,
@@ -283,12 +352,40 @@ func (s *PresignService) ConfirmUpload(
 		)
 	}
 
+	if s.policies != nil && stat.ContentType != "" {
+		policies, polErr := s.policies.ListByClient(ctx, client.ID)
+		if polErr != nil {
+			return nil, polErr
+		}
+		matchedPolicy := domain.ResolveLongestPrefixPolicy(policies, file.LogicalPath)
+		if _, _, vErr := domain.ValidateAgainstPolicy(
+			matchedPolicy,
+			domain.UploadModePresignedCloud,
+			stat.SizeBytes,
+			stat.ContentType,
+			now,
+		); vErr != nil {
+			_ = prov.Delete(ctx, client.BucketName, file.StorageObjectKey)
+			_ = s.files.UpdateStatusAndETag(ctx, file.ID, domain.FileStatusCorrupted, "", nil)
+			return nil, fmt.Errorf("service: uploaded object violated path policy (%v): %w", vErr, domain.ErrUnprocessable)
+		}
+	}
+
 	if err := s.files.UpdateStatusAndETag(ctx, file.ID, domain.FileStatusSealed, stat.ETag, &now); err != nil {
 		return nil, err
 	}
 	file.Status = domain.FileStatusSealed
 	file.CloudETag = stat.ETag
 	file.SealedAt = &now
+
+	clientIDCopy := client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, principal.Actor, domain.AuditActionFileConfirmed, &fileIDCopy, map[string]any{
+		"logical_path": file.LogicalPath,
+		"version":      file.Version,
+		"cloud_etag":   file.CloudETag,
+		"status":       string(file.Status),
+	})
 	return file, nil
 }
 
@@ -324,6 +421,13 @@ func (s *PresignService) ReconcilePendingFile(ctx context.Context, file *domain.
 			return nil, err
 		}
 		file.Status = domain.FileStatusExpired
+		clientIDCopy := client.ID
+		fileIDCopy := file.ID
+		RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "worker:reconciler", domain.AuditActionFileExpired, &fileIDCopy, map[string]any{
+			"logical_path": file.LogicalPath,
+			"version":      file.Version,
+			"reason":       "object_not_found",
+		})
 		return file, nil
 	}
 
@@ -339,6 +443,14 @@ func (s *PresignService) ReconcilePendingFile(ctx context.Context, file *domain.
 		file.Status = domain.FileStatusSealed
 		file.CloudETag = stat.ETag
 		file.SealedAt = &now
+		clientIDCopy := client.ID
+		fileIDCopy := file.ID
+		RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "worker:reconciler", domain.AuditActionFileConfirmed, &fileIDCopy, map[string]any{
+			"logical_path": file.LogicalPath,
+			"version":      file.Version,
+			"cloud_etag":   file.CloudETag,
+			"status":       string(file.Status),
+		})
 		return file, nil
 	}
 
@@ -347,6 +459,13 @@ func (s *PresignService) ReconcilePendingFile(ctx context.Context, file *domain.
 		return nil, err
 	}
 	file.Status = domain.FileStatusExpired
+	clientIDCopy := client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "worker:reconciler", domain.AuditActionFileExpired, &fileIDCopy, map[string]any{
+		"logical_path": file.LogicalPath,
+		"version":      file.Version,
+		"reason":       "policy_violation",
+	})
 	return file, nil
 }
 

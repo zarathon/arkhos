@@ -31,6 +31,23 @@ type FileStore interface {
 	ListByPrefix(ctx context.Context, clientID uuid.UUID, prefix string, includeVersions bool, metadataFilter map[string]string, limit int, cursor string) ([]*domain.File, string, error)
 }
 
+// FileLifecycleStore defines soft-delete, crypto-shredding, and expiration mutations on files.
+type FileLifecycleStore interface {
+	SoftDelete(ctx context.Context, id uuid.UUID, deletedAt time.Time) error
+	Shred(ctx context.Context, id uuid.UUID, deletedAt time.Time) error
+	ExpireFile(ctx context.Context, id uuid.UUID, deletedAt time.Time) error
+}
+
+// StorageUsageReader computes total active stored bytes for tenant quota enforcement.
+type StorageUsageReader interface {
+	SumClientStoredBytes(ctx context.Context, clientID uuid.UUID) (int64, error)
+}
+
+// PolicyReader lists configured path policies for a client.
+type PolicyReader interface {
+	ListByClient(ctx context.Context, clientID uuid.UUID) ([]*domain.PathPolicy, error)
+}
+
 // ClientReader looks up a tenant Client by ID (used when verifying stateless download tokens).
 type ClientReader interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*domain.Client, error)
@@ -53,6 +70,7 @@ type UploadInput struct {
 	Principal      domain.Principal
 	RawLogicalPath string
 	CustomMetadata map[string]any
+	RetainDays     *int
 	Body           io.Reader
 }
 
@@ -93,10 +111,12 @@ type PresignDownloadOutput struct {
 type FileService struct {
 	files          FileStore
 	clients        ClientReader
+	policies       PolicyReader
 	tokenSigner    DownloadTokenManager
 	reconciler     PendingUploadReconciler
 	kmsProvider    kms.KMSProvider
 	storageFactory *storage.Factory
+	audit          AuditRecorder
 	now            func() time.Time
 }
 
@@ -114,6 +134,12 @@ func NewFileService(
 	}
 }
 
+// WithAuditRecorder attaches an immutable hash-chained audit recorder to FileService.
+func (s *FileService) WithAuditRecorder(recorder AuditRecorder) *FileService {
+	s.audit = recorder
+	return s
+}
+
 // WithDownloadAuth attaches a ClientReader and DownloadTokenManager for stateless HMAC download links.
 func (s *FileService) WithDownloadAuth(clients ClientReader, signer DownloadTokenManager) *FileService {
 	s.clients = clients
@@ -125,6 +151,19 @@ func (s *FileService) WithDownloadAuth(clients ClientReader, signer DownloadToke
 func (s *FileService) WithPresignReconciler(reconciler PendingUploadReconciler) *FileService {
 	s.reconciler = reconciler
 	return s
+}
+
+// WithPolicyStore attaches a PolicyReader to enforce longest-prefix path policies during uploads.
+func (s *FileService) WithPolicyStore(policies PolicyReader) *FileService {
+	s.policies = policies
+	return s
+}
+
+// SetClock overrides the wall-clock time source for testing.
+func (s *FileService) SetClock(nowFn func() time.Time) {
+	if nowFn != nil {
+		s.now = nowFn
+	}
 }
 
 // UploadStream validates permissions and path, streams chunked AES-256-GCM encryption into object storage,
@@ -146,6 +185,35 @@ func (s *FileService) UploadStream(ctx context.Context, in UploadInput) (*domain
 	}
 	if !in.Principal.AllowsPath(cleanPath) {
 		return nil, fmt.Errorf("service: path %q is not allowed for this credential: %w", cleanPath, domain.ErrForbidden)
+	}
+	if in.RetainDays != nil && *in.RetainDays <= 0 {
+		return nil, fmt.Errorf("service: retain days must be positive: %w", domain.ErrInvalidInput)
+	}
+
+	var matchedPolicy *domain.PathPolicy
+	if s.policies != nil {
+		policies, err := s.policies.ListByClient(ctx, in.Client.ID)
+		if err != nil {
+			return nil, err
+		}
+		matchedPolicy = domain.ResolveLongestPrefixPolicy(policies, cleanPath)
+		if matchedPolicy != nil && matchedPolicy.UploadMode != nil && *matchedPolicy.UploadMode != "" && *matchedPolicy.UploadMode != domain.UploadModeStreamEnvelope {
+			return nil, fmt.Errorf("service: path policy requires upload_mode %s: %w", *matchedPolicy.UploadMode, domain.ErrForbidden)
+		}
+	}
+
+	var usedBytes int64
+	if in.Client.StorageQuotaBytes != nil {
+		if usageReader, ok := s.files.(StorageUsageReader); ok {
+			used, err := usageReader.SumClientStoredBytes(ctx, in.Client.ID)
+			if err != nil {
+				return nil, err
+			}
+			usedBytes = used
+			if usedBytes > *in.Client.StorageQuotaBytes {
+				return nil, fmt.Errorf("service: client storage quota exceeded: %w", domain.ErrForbidden)
+			}
+		}
 	}
 
 	version, err := s.files.NextVersion(ctx, in.Client.ID, cleanPath)
@@ -186,6 +254,11 @@ func (s *FileService) UploadStream(ctx context.Context, in UploadInput) (*domain
 		return nil, err
 	}
 
+	uploadBody := in.Body
+	if matchedPolicy != nil && matchedPolicy.MaxFileSizeBytes != nil {
+		uploadBody = io.LimitReader(in.Body, *matchedPolicy.MaxFileSizeBytes+1)
+	}
+
 	chunkSize := domain.DefaultChunkSizeBytes
 	pr, pw := io.Pipe()
 
@@ -196,7 +269,7 @@ func (s *FileService) UploadStream(ctx context.Context, in UploadInput) (*domain
 	encCh := make(chan encOutcome, 1)
 
 	go func() {
-		res, encErr := crypto.EncryptStream(ctx, in.Body, pw, fileID, plaintextDEK, noncePrefix, chunkSize)
+		res, encErr := crypto.EncryptStream(ctx, uploadBody, pw, fileID, plaintextDEK, noncePrefix, chunkSize)
 		_ = pw.CloseWithError(encErr)
 		encCh <- encOutcome{res: res, err: encErr}
 	}()
@@ -218,6 +291,31 @@ func (s *FileService) UploadStream(ctx context.Context, in UploadInput) (*domain
 	}
 
 	now := s.now().UTC()
+
+	retainUntil, expiresAt, policyErr := domain.ValidateAgainstPolicy(
+		matchedPolicy,
+		domain.UploadModeStreamEnvelope,
+		outcome.res.PlaintextSize,
+		outcome.res.MIMEType,
+		now,
+	)
+	if policyErr != nil {
+		_ = prov.Delete(context.Background(), in.Client.BucketName, objectKey)
+		return nil, policyErr
+	}
+
+	if in.Client.StorageQuotaBytes != nil && usedBytes+outcome.res.EncryptedSize > *in.Client.StorageQuotaBytes {
+		_ = prov.Delete(context.Background(), in.Client.BucketName, objectKey)
+		return nil, fmt.Errorf("service: client storage quota exceeded: %w", domain.ErrForbidden)
+	}
+
+	if in.RetainDays != nil && *in.RetainDays > 0 {
+		hdrRetain := now.AddDate(0, 0, *in.RetainDays)
+		if retainUntil == nil || hdrRetain.After(*retainUntil) {
+			retainUntil = &hdrRetain
+		}
+	}
+
 	meta := in.CustomMetadata
 	if meta == nil {
 		meta = map[string]any{}
@@ -241,6 +339,8 @@ func (s *FileService) UploadStream(ctx context.Context, in UploadInput) (*domain
 		ChunkSizeBytes:     &chunkSize,
 		NoncePrefix:        noncePrefix,
 		CustomMetadata:     meta,
+		RetainUntil:        retainUntil,
+		ExpiresAt:          expiresAt,
 		SealedAt:           &now,
 	}
 
@@ -263,6 +363,17 @@ func (s *FileService) UploadStream(ctx context.Context, in UploadInput) (*domain
 		_ = prov.Delete(context.Background(), in.Client.BucketName, objectKey)
 		return nil, createErr
 	}
+
+	clientIDCopy := in.Client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, in.Client.ID.String(), &clientIDCopy, in.Principal.Actor, domain.AuditActionFileUploaded, &fileIDCopy, map[string]any{
+		"logical_path":         file.LogicalPath,
+		"version":              file.Version,
+		"mime_type":            file.MimeType,
+		"size_plaintext_bytes": file.SizePlaintextBytes,
+		"sha256_plaintext":     file.SHA256Plaintext,
+		"upload_mode":          string(file.UploadMode),
+	})
 
 	return file, nil
 }
@@ -554,7 +665,20 @@ func (s *FileService) PrepareRangeDownload(
 		return nil, fmt.Errorf("service: file status %s is not downloadable: %w", file.Status, domain.ErrConflict)
 	}
 
-	return s.openPreparedDownload(ctx, client, file, "", byteRange)
+	prep, err := s.openPreparedDownload(ctx, client, file, "", byteRange)
+	if err != nil {
+		return prep, err
+	}
+
+	clientIDCopy := client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, principal.Actor, domain.AuditActionFileDownloaded, &fileIDCopy, map[string]any{
+		"logical_path":  file.LogicalPath,
+		"version":       file.Version,
+		"range_request": prep.IsRange,
+	})
+
+	return prep, nil
 }
 
 // PrepareTokenDownload verifies a stateless HMAC download token and opens the full or range decrypted stream.
@@ -595,7 +719,20 @@ func (s *FileService) PrepareTokenDownload(
 		return nil, fmt.Errorf("service: file status %s is not downloadable: %w", file.Status, domain.ErrConflict)
 	}
 
-	return s.openPreparedDownload(ctx, client, file, disposition, byteRange)
+	prep, err := s.openPreparedDownload(ctx, client, file, disposition, byteRange)
+	if err != nil {
+		return prep, err
+	}
+
+	clientIDCopy := client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "token:hmac", domain.AuditActionFileDownloaded, &fileIDCopy, map[string]any{
+		"logical_path":  file.LogicalPath,
+		"version":       file.Version,
+		"range_request": prep.IsRange,
+	})
+
+	return prep, nil
 }
 
 func (s *FileService) openPreparedDownload(
@@ -724,4 +861,138 @@ func (s *FileService) resolveStorageProvider(ctx context.Context, client *domain
 		defer crypto.ZeroBytes(credsJSON)
 	}
 	return s.storageFactory.ProviderForClient(ctx, client, credsJSON)
+}
+
+// DeleteFile executes soft-delete (shred=false) or cryptographic shredding (shred=true) on a file,
+// enforcing WORM retention (retain_until > now -> ErrWORMLocked / 423 Locked).
+func (s *FileService) DeleteFile(
+	ctx context.Context,
+	client *domain.Client,
+	principal domain.Principal,
+	fileID uuid.UUID,
+	shred bool,
+) (*domain.File, error) {
+	if client == nil || !client.IsActive() {
+		return nil, domain.ErrForbidden
+	}
+	if !principal.HasScope(domain.ScopeFilesDelete) && !principal.HasScope(domain.ScopeFilesWrite) {
+		return nil, fmt.Errorf("service: missing %s or %s scope: %w", domain.ScopeFilesDelete, domain.ScopeFilesWrite, domain.ErrForbidden)
+	}
+
+	lifecycle, ok := s.files.(FileLifecycleStore)
+	if !ok {
+		return nil, fmt.Errorf("service: file store does not support deletion: %w", domain.ErrNotSupported)
+	}
+
+	file, err := s.files.GetByID(ctx, fileID)
+	if err != nil {
+		return nil, err
+	}
+	if file.ClientID != client.ID {
+		return nil, domain.ErrNotFound
+	}
+	if !principal.AllowsPath(file.LogicalPath) {
+		return nil, fmt.Errorf("service: path %q is not allowed for this credential: %w", file.LogicalPath, domain.ErrForbidden)
+	}
+
+	now := s.now().UTC()
+	if file.RetainUntil != nil && file.RetainUntil.After(now) {
+		return nil, fmt.Errorf("service: file %s is retained until %s: %w", file.ID, file.RetainUntil.UTC().Format(time.RFC3339), domain.ErrWORMLocked)
+	}
+
+	if !shred {
+		if file.Status == domain.FileStatusShredded {
+			return nil, fmt.Errorf("service: file is already shredded: %w", domain.ErrConflict)
+		}
+		if err := lifecycle.SoftDelete(ctx, file.ID, now); err != nil {
+			return nil, err
+		}
+		file.Status = domain.FileStatusDeleted
+		file.DeletedAt = &now
+		clientIDCopy := client.ID
+		fileIDCopy := file.ID
+		RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, principal.Actor, domain.AuditActionFileDeleted, &fileIDCopy, map[string]any{
+			"logical_path": file.LogicalPath,
+			"version":      file.Version,
+			"status":       string(file.Status),
+		})
+		return file, nil
+	}
+
+	prov, err := s.resolveStorageProvider(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	if delErr := prov.Delete(ctx, client.BucketName, file.StorageObjectKey); delErr != nil && !errors.Is(delErr, domain.ErrNotFound) {
+		return nil, fmt.Errorf("service: delete object from storage during shred: %w", delErr)
+	}
+
+	if err := lifecycle.Shred(ctx, file.ID, now); err != nil {
+		return nil, err
+	}
+	file.Status = domain.FileStatusShredded
+	file.EncryptedDEK = nil
+	file.NoncePrefix = nil
+	file.DeletedAt = &now
+	clientIDCopy := client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, principal.Actor, domain.AuditActionFileShredded, &fileIDCopy, map[string]any{
+		"logical_path": file.LogicalPath,
+		"version":      file.Version,
+		"status":       string(file.Status),
+	})
+	return file, nil
+}
+
+// ExpireSealedFile removes the physical cloud object and zeroes cryptographic material for an expired SEALED file.
+// Files under an active WORM retain_until lock are never expired.
+func (s *FileService) ExpireSealedFile(ctx context.Context, file *domain.File) (*domain.File, error) {
+	if file == nil {
+		return nil, fmt.Errorf("service: file is required: %w", domain.ErrInvalidInput)
+	}
+	if file.Status != domain.FileStatusSealed {
+		return file, nil
+	}
+
+	now := s.now().UTC()
+	if file.RetainUntil != nil && file.RetainUntil.After(now) {
+		return file, nil
+	}
+
+	lifecycle, ok := s.files.(FileLifecycleStore)
+	if !ok {
+		return nil, fmt.Errorf("service: file store does not support expiration: %w", domain.ErrNotSupported)
+	}
+	if s.clients == nil {
+		return nil, fmt.Errorf("service: client reader is not configured: %w", domain.ErrNotSupported)
+	}
+
+	client, err := s.clients.GetByID(ctx, file.ClientID)
+	if err != nil {
+		return nil, err
+	}
+
+	prov, err := s.resolveStorageProvider(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	if delErr := prov.Delete(ctx, client.BucketName, file.StorageObjectKey); delErr != nil && !errors.Is(delErr, domain.ErrNotFound) {
+		return nil, fmt.Errorf("service: delete expired storage object: %w", delErr)
+	}
+
+	if err := lifecycle.ExpireFile(ctx, file.ID, now); err != nil {
+		return nil, err
+	}
+	file.Status = domain.FileStatusExpired
+	file.EncryptedDEK = nil
+	file.NoncePrefix = nil
+	file.DeletedAt = &now
+	clientIDCopy := client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "worker:reconciler", domain.AuditActionFileExpired, &fileIDCopy, map[string]any{
+		"logical_path": file.LogicalPath,
+		"version":      file.Version,
+		"reason":       "ttl_expired",
+	})
+	return file, nil
 }

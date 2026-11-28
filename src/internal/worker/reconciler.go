@@ -23,14 +23,26 @@ type PendingFileReconciler interface {
 	ReconcilePendingFile(ctx context.Context, file *domain.File) (*domain.File, error)
 }
 
-// Reconciler periodically sweeps expired PENDING_UPLOAD records and reconciles them with cloud storage.
+// ExpiredSealedFileLister lists SEALED files whose expires_at has passed and which are not WORM-locked.
+type ExpiredSealedFileLister interface {
+	ListExpiredSealedFiles(ctx context.Context, now time.Time, limit int) ([]*domain.File, error)
+}
+
+// SealedFileExpirer removes the cloud object and zeroes cryptographic material for an expired SEALED file.
+type SealedFileExpirer interface {
+	ExpireSealedFile(ctx context.Context, file *domain.File) (*domain.File, error)
+}
+
+// Reconciler periodically sweeps expired PENDING_UPLOAD records and expired SEALED files.
 type Reconciler struct {
-	lister     ExpiredPendingFileLister
-	reconciler PendingFileReconciler
-	interval   time.Duration
-	batchSize  int
-	logger     *slog.Logger
-	now        func() time.Time
+	lister        ExpiredPendingFileLister
+	reconciler    PendingFileReconciler
+	expiredLister ExpiredSealedFileLister
+	fileExpirer   SealedFileExpirer
+	interval      time.Duration
+	batchSize     int
+	logger        *slog.Logger
+	now           func() time.Time
 }
 
 // NewReconciler constructs a background Reconciler worker.
@@ -60,6 +72,13 @@ func NewReconciler(
 	}
 }
 
+// WithExpiration attaches a lister and expirer for automatic expiration of SEALED files with expires_at < now.
+func (r *Reconciler) WithExpiration(lister ExpiredSealedFileLister, expirer SealedFileExpirer) *Reconciler {
+	r.expiredLister = lister
+	r.fileExpirer = expirer
+	return r
+}
+
 // SetClock overrides the wall-clock time source for testing.
 func (r *Reconciler) SetClock(nowFn func() time.Time) {
 	if nowFn != nil {
@@ -84,39 +103,75 @@ func (r *Reconciler) Run(ctx context.Context) {
 	}
 }
 
-// RunOnce executes a single reconciliation sweep of expired PENDING_UPLOAD files.
+// RunOnce executes a single reconciliation sweep of expired PENDING_UPLOAD files
+// and, if configured, auto-expires SEALED files whose expires_at has passed.
 func (r *Reconciler) RunOnce(ctx context.Context) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 
-	pending, err := r.lister.ListExpiredPendingUploads(ctx, r.now().UTC(), r.batchSize)
-	if err != nil {
-		return 0, err
+	now := r.now().UTC()
+	processed := 0
+
+	if r.lister != nil && r.reconciler != nil {
+		pending, err := r.lister.ListExpiredPendingUploads(ctx, now, r.batchSize)
+		if err != nil {
+			return 0, err
+		}
+
+		for _, file := range pending {
+			if err := ctx.Err(); err != nil {
+				return processed, err
+			}
+			updated, recErr := r.reconciler.ReconcilePendingFile(ctx, file)
+			if recErr != nil {
+				r.logger.WarnContext(ctx, "failed reconciling pending upload",
+					slog.String("file_id", file.ID.String()),
+					slog.String("client_id", file.ClientID.String()),
+					slog.String("error", recErr.Error()),
+				)
+				continue
+			}
+			processed++
+			if updated != nil {
+				r.logger.InfoContext(ctx, "reconciled pending upload",
+					slog.String("file_id", updated.ID.String()),
+					slog.String("client_id", updated.ClientID.String()),
+					slog.String("new_status", string(updated.Status)),
+				)
+			}
+		}
 	}
 
-	processed := 0
-	for _, file := range pending {
-		if err := ctx.Err(); err != nil {
+	if r.expiredLister != nil && r.fileExpirer != nil {
+		expiredFiles, err := r.expiredLister.ListExpiredSealedFiles(ctx, now, r.batchSize)
+		if err != nil {
 			return processed, err
 		}
-		updated, recErr := r.reconciler.ReconcilePendingFile(ctx, file)
-		if recErr != nil {
-			r.logger.WarnContext(ctx, "failed reconciling pending upload",
-				slog.String("file_id", file.ID.String()),
-				slog.String("client_id", file.ClientID.String()),
-				slog.String("error", recErr.Error()),
-			)
-			continue
-		}
-		processed++
-		if updated != nil {
-			r.logger.InfoContext(ctx, "reconciled pending upload",
-				slog.String("file_id", updated.ID.String()),
-				slog.String("client_id", updated.ClientID.String()),
-				slog.String("new_status", string(updated.Status)),
-			)
+
+		for _, file := range expiredFiles {
+			if err := ctx.Err(); err != nil {
+				return processed, err
+			}
+			updated, expErr := r.fileExpirer.ExpireSealedFile(ctx, file)
+			if expErr != nil {
+				r.logger.WarnContext(ctx, "failed auto-expiring sealed file",
+					slog.String("file_id", file.ID.String()),
+					slog.String("client_id", file.ClientID.String()),
+					slog.String("error", expErr.Error()),
+				)
+				continue
+			}
+			processed++
+			if updated != nil {
+				r.logger.InfoContext(ctx, "auto-expired sealed file",
+					slog.String("file_id", updated.ID.String()),
+					slog.String("client_id", updated.ClientID.String()),
+					slog.String("new_status", string(updated.Status)),
+				)
+			}
 		}
 	}
+
 	return processed, nil
 }

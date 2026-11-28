@@ -368,6 +368,98 @@ LIMIT $2`
 	return out, nil
 }
 
+// SoftDelete marks a file record as DELETED with deleted_at set.
+func (r *FileRepository) SoftDelete(ctx context.Context, id uuid.UUID, deletedAt time.Time) error {
+	const query = `UPDATE files SET status = 'DELETED', deleted_at = $2 WHERE id = $1`
+	tag, err := r.pool.Exec(ctx, query, id, deletedAt.UTC())
+	if err != nil {
+		return fmt.Errorf("repository: soft delete file: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("repository: file %s not found: %w", id, domain.ErrNotFound)
+	}
+	return nil
+}
+
+// Shred performs cryptographic shredding in PostgreSQL by clearing encrypted_dek and nonce_prefix
+// and marking the file SHREDDED.
+func (r *FileRepository) Shred(ctx context.Context, id uuid.UUID, deletedAt time.Time) error {
+	const query = `UPDATE files SET encrypted_dek = NULL, nonce_prefix = NULL, status = 'SHREDDED', deleted_at = $2 WHERE id = $1`
+	tag, err := r.pool.Exec(ctx, query, id, deletedAt.UTC())
+	if err != nil {
+		return fmt.Errorf("repository: shred file: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("repository: file %s not found: %w", id, domain.ErrNotFound)
+	}
+	return nil
+}
+
+// ExpireFile clears cryptographic key material and transitions an expired file to EXPIRED status.
+func (r *FileRepository) ExpireFile(ctx context.Context, id uuid.UUID, deletedAt time.Time) error {
+	const query = `UPDATE files SET encrypted_dek = NULL, nonce_prefix = NULL, status = 'EXPIRED', deleted_at = $2 WHERE id = $1`
+	tag, err := r.pool.Exec(ctx, query, id, deletedAt.UTC())
+	if err != nil {
+		return fmt.Errorf("repository: expire file: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("repository: file %s not found: %w", id, domain.ErrNotFound)
+	}
+	return nil
+}
+
+// ListExpiredSealedFiles returns up to limit SEALED files whose expires_at is before now
+// and which are not protected by an active WORM retain_until lock.
+func (r *FileRepository) ListExpiredSealedFiles(ctx context.Context, now time.Time, limit int) ([]*domain.File, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+
+	const query = `
+SELECT
+    id, client_id, logical_path, storage_object_key, version, original_filename,
+    mime_type, size_plaintext_bytes, size_stored_bytes, sha256_plaintext,
+    upload_mode, status, upload_expires_at, cloud_etag, encrypted_dek,
+    chunk_size_bytes, nonce_prefix, custom_metadata, retain_until, expires_at,
+    created_at, sealed_at, deleted_at
+FROM files
+WHERE status = 'SEALED'
+  AND expires_at IS NOT NULL
+  AND expires_at < $1
+  AND (retain_until IS NULL OR retain_until <= $1)
+ORDER BY expires_at ASC
+LIMIT $2`
+
+	rows, err := r.pool.Query(ctx, query, now.UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("repository: list expired sealed files: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*domain.File
+	for rows.Next() {
+		f, scanErr := scanFile(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("repository: scan expired sealed file: %w", scanErr)
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("repository: iterate expired sealed files: %w", err)
+	}
+	return out, nil
+}
+
+// SumClientStoredBytes computes total stored bytes across active SEALED and PENDING_UPLOAD files for clientID.
+func (r *FileRepository) SumClientStoredBytes(ctx context.Context, clientID uuid.UUID) (int64, error) {
+	const query = `SELECT COALESCE(SUM(size_stored_bytes), 0) FROM files WHERE client_id = $1 AND status IN ('SEALED', 'PENDING_UPLOAD')`
+	var total int64
+	if err := r.pool.QueryRow(ctx, query, clientID).Scan(&total); err != nil {
+		return 0, fmt.Errorf("repository: sum client stored bytes: %w", err)
+	}
+	return total, nil
+}
+
 func scanFile(row pgx.Row) (*domain.File, error) {
 	var f domain.File
 	var shaPtr, etagPtr *string

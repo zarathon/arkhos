@@ -155,3 +155,86 @@ func (h *AdminHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:           issued.CreatedAt,
 	})
 }
+
+type upsertPathPolicyRequest struct {
+	PathPrefix        string   `json:"path_prefix"`
+	UploadMode        *string  `json:"upload_mode"`
+	MaxFileSizeBytes  *int64   `json:"max_file_size_bytes"`
+	AllowedMimeTypes  []string `json:"allowed_mime_types"`
+	RetentionDays     *int     `json:"retention_days"`
+	DefaultTTLSeconds *int     `json:"default_ttl_seconds"`
+}
+
+type listPathPoliciesResponse struct {
+	Items []*domain.PathPolicy `json:"items"`
+}
+
+// UpsertPathPolicy handles POST /v1/admin/clients/{client_id}/path-policies.
+func (h *AdminHandler) UpsertPathPolicy(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+
+	clientID, err := uuid.Parse(r.PathValue("client_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_CLIENT_ID", "client_id must be a valid UUID")
+		return
+	}
+
+	var req upsertPathPolicyRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "malformed JSON request body")
+		return
+	}
+
+	var modePtr *domain.UploadMode
+	if req.UploadMode != nil && *req.UploadMode != "" {
+		m := domain.UploadMode(*req.UploadMode)
+		modePtr = &m
+	}
+
+	policy, err := h.svc.UpsertPathPolicy(r.Context(), service.UpsertPathPolicyInput{
+		ClientID:          clientID,
+		PathPrefix:        req.PathPrefix,
+		UploadMode:        modePtr,
+		MaxFileSizeBytes:  req.MaxFileSizeBytes,
+		AllowedMimeTypes:  req.AllowedMimeTypes,
+		RetentionDays:     req.RetentionDays,
+		DefaultTTLSeconds: req.DefaultTTLSeconds,
+	})
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "admin upsert path policy failed",
+			slog.String("client_id", clientID.String()),
+			slog.String("path_prefix", req.PathPrefix),
+		)
+		writeDomainError(w, err)
+		return
+	}
+
+	h.logger.InfoContext(r.Context(), "client path policy upserted",
+		slog.String("client_id", policy.ClientID.String()),
+		slog.String("policy_id", policy.ID.String()),
+		slog.String("path_prefix", policy.PathPrefix),
+	)
+
+	writeJSON(w, http.StatusCreated, policy)
+}
+
+// ListPathPolicies handles GET /v1/admin/clients/{client_id}/path-policies.
+func (h *AdminHandler) ListPathPolicies(w http.ResponseWriter, r *http.Request) {
+	clientID, err := uuid.Parse(r.PathValue("client_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_CLIENT_ID", "client_id must be a valid UUID")
+		return
+	}
+
+	policies, err := h.svc.ListPathPolicies(r.Context(), clientID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	if policies == nil {
+		policies = []*domain.PathPolicy{}
+	}
+
+	writeJSON(w, http.StatusOK, listPathPoliciesResponse{Items: policies})
+}
