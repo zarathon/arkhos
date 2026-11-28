@@ -1,0 +1,21 @@
+{
+  "name": "@arkhos/sdk",
+  "version": "1.0.0",
+  "description": "Official zero-dependency Node.js & TypeScript client SDK for Arkhos Multi-Cloud File Vault (O(1) RAM streaming)",
+  "type": "module",
+  "main": "./src/client.mjs",
+  "types": "./src/client.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/client.d.ts",
+      "import": "./src/client.mjs"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/client.test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "Apache-2.0"
+}

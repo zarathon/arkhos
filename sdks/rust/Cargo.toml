@@ -1,0 +1,10 @@
+[package]
+name = "arkhos-sdk"
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Official Rust client SDK for Arkhos Multi-Cloud File Vault (O(1) RAM streaming)"
+
+[lib]
+name = "arkhos_sdk"
+path = "src/lib.rs"

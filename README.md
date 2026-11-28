@@ -113,6 +113,7 @@ All project documentation and specifications live in [`docs/`](docs/):
 - **[Market & Architecture Analysis (`docs/ANALISE_MERCADO_E_ARQUITETURA.md`)](docs/ANALISE_MERCADO_E_ARQUITETURA.md)** — Benchmarks and cryptographic design references.
 - **[Postman Collection (`docs/arkhos.postman_collection.json`)](docs/arkhos.postman_collection.json)** — Ready-to-import Postman collection covering all 17 endpoints across Journeys 1–5.
 - **[Sample Web Client Evidence Report (`docs/DEMO_EVIDENCE_REPORT.md`)](docs/DEMO_EVIDENCE_REPORT.md)** ([PT-BR (`docs/RELATORIO_EVIDENCIAS_DEMO.md`)](docs/RELATORIO_EVIDENCIAS_DEMO.md)) — End-to-end visual walkthrough and cryptographic evidence report for `arkhos-demo` on `LOCAL_DISK`.
+- **[Multi-Language SDKs Test Report (`docs/POLYGLOT_SDKS_TEST_REPORT.md`)](docs/POLYGLOT_SDKS_TEST_REPORT.md)** — Contract & Live E2E test execution report for the official **Node.js/TypeScript** (`sdks/node`), **Java 11+/Kotlin** (`sdks/java-kotlin`), and **Rust** (`sdks/rust`) client SDKs.
 - **[Agent & Engineering Guidelines (`AGENTS.md`)](AGENTS.md)** — Strict directory responsibilities, architectural invariants, and Go coding standards.
 
 ---
@@ -128,6 +129,10 @@ arkhos/
 ├── docs/                # PRD, Implementation Plan, Glossary, Evidence Reports & Docusaurus Site
 │   └── site/            # Bilingual (EN / PT-BR) Docusaurus client & K8s deployment portal
 ├── iac/                 # Local Docker Compose, multi-stage Dockerfile & OpenTofu (iac/tofu/)
+├── sdks/                # Official zero-dependency multi-language client SDKs (O(1) RAM streaming)
+│   ├── node/            # Node.js 18+ & TypeScript SDK (@arkhos/sdk)
+│   ├── java-kotlin/     # Java 11+ & Kotlin SDK (io.arkhos:arkhos-sdk)
+│   └── rust/            # Rust SDK (arkhos-sdk crate)
 ├── src/                 # Go source code (module github.com/zarathon/arkhos)
 │   ├── cmd/arkhos/      # Main HTTP server & background Reconciler Worker
 │   ├── cmd/arkhosctl/   # Administrative CLI

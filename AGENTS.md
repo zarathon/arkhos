@@ -36,6 +36,10 @@ arkhos/
 │   ├── internal/        # Código privado do domínio (api, auth, config, crypto, kms, domain, repository, service, storage, worker)
 │   ├── pkg/             # Pacotes exportáveis / SDK cliente Go (arkhos-sdk)
 │   └── migrations/      # Migrations SQL do PostgreSQL
+├── sdks/                # SDKs clientes multi-linguagem oficiais do Arkhos
+│   ├── node/            # SDK Node.js / TypeScript (@arkhos/sdk)
+│   ├── java-kotlin/     # SDK Java 11+ & Kotlin (io.arkhos:arkhos-sdk)
+│   └── rust/            # SDK Rust (arkhos-sdk crate)
 └── dist/                # Binários compilados e artefatos de build (ex: dist/arkhos, dist/arkhosctl)
 ```
 
