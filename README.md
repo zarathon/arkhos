@@ -82,6 +82,7 @@ All project documentation and specifications live in [`docs/`](docs/):
 - **[Market & Architecture Analysis (`docs/ANALISE_MERCADO_E_ARQUITETURA.md`)](docs/ANALISE_MERCADO_E_ARQUITETURA.md)** — Benchmarks and cryptographic design references.
 - **[Postman Collection (`docs/arkhos.postman_collection.json`)](docs/arkhos.postman_collection.json)** — Ready-to-import Postman collection covering all 17 endpoints across Journeys 1–5.
 - **[Sample Web Client Evidence Report (`docs/DEMO_EVIDENCE_REPORT.md`)](docs/DEMO_EVIDENCE_REPORT.md)** ([PT-BR (`docs/RELATORIO_EVIDENCIAS_DEMO.md`)](docs/RELATORIO_EVIDENCIAS_DEMO.md)) — End-to-end visual walkthrough and cryptographic evidence report for `arkhos-demo` on `LOCAL_DISK`.
+- **[Docusaurus Client Documentation Site (`docs/site/`)](docs/site/)** — Bilingual (`en` and `pt-BR`) client & integration portal covering onboarding, multi-cloud configuration, 6 client use cases, REST API reference with `cURL` examples, and the Go SDK (`cd docs/site && npm install && npm run build`).
 - **[Agent & Engineering Guidelines (`AGENTS.md`)](AGENTS.md)** — Strict directory responsibilities, architectural invariants, and Go coding standards.
 
 ---

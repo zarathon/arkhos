@@ -1,0 +1,30 @@
+{
+  "title": {
+    "message": "Arkhos Docs do Cliente",
+    "description": "The title in the navbar"
+  },
+  "logo.alt": {
+    "message": "Logo do Arkhos Vault",
+    "description": "The alt text of navbar logo"
+  },
+  "item.label.Client Guide": {
+    "message": "Guia do Cliente",
+    "description": "Navbar item with label Client Guide"
+  },
+  "item.label.Use Cases": {
+    "message": "Casos de Uso",
+    "description": "Navbar item with label Use Cases"
+  },
+  "item.label.API Examples": {
+    "message": "Exemplos de API",
+    "description": "Navbar item with label API Examples"
+  },
+  "item.label.Go SDK": {
+    "message": "SDK Go",
+    "description": "Navbar item with label Go SDK"
+  },
+  "item.label.GitHub": {
+    "message": "GitHub",
+    "description": "Navbar item with label GitHub"
+  }
+}
