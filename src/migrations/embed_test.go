@@ -97,4 +97,31 @@ func TestEmbeddedMigrationsContainCoreSchema(t *testing.T) {
 			t.Errorf("%s missing expected DDL fragment %q", j4Up, want)
 		}
 	}
+
+	const j5Up = "000004_audit_logs.up.sql"
+	const j5Down = "000004_audit_logs.down.sql"
+	if !found[j5Up] || !found[j5Down] {
+		t.Fatalf("missing Journey 5 migration files (%s / %s)", j5Up, j5Down)
+	}
+	j5UpBytes, err := fs.ReadFile(migrations.FS, j5Up)
+	if err != nil {
+		t.Fatalf("read %s: %v", j5Up, err)
+	}
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS audit_logs",
+		"uq_audit_logs_chain_seq",
+		"idx_audit_logs_chain_seq",
+		"idx_audit_logs_client_id",
+	} {
+		if !strings.Contains(string(j5UpBytes), want) {
+			t.Errorf("%s missing expected DDL fragment %q", j5Up, want)
+		}
+	}
+	j5DownBytes, err := fs.ReadFile(migrations.FS, j5Down)
+	if err != nil {
+		t.Fatalf("read %s: %v", j5Down, err)
+	}
+	if !strings.Contains(string(j5DownBytes), "DROP TABLE IF EXISTS audit_logs") {
+		t.Errorf("%s missing DROP TABLE IF EXISTS audit_logs", j5Down)
+	}
 }

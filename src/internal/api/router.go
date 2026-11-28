@@ -2,19 +2,59 @@ package api
 
 import (
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 
 	"github.com/zarathon/arkhos/internal/auth"
+	"github.com/zarathon/arkhos/internal/service"
 )
 
-// NewRouter wires all Journey 1-4 HTTP endpoints and authentication middlewares.
+type routerConfig struct {
+	auditHandler  *AuditHandler
+	healthHandler *HealthHandler
+}
+
+// RouterOption customizes optional handlers registered on the HTTP router.
+type RouterOption func(*routerConfig)
+
+// WithAuditHandler registers GET /v1/audit-logs and GET /v1/admin/audit-logs.
+func WithAuditHandler(h *AuditHandler) RouterOption {
+	return func(cfg *routerConfig) {
+		cfg.auditHandler = h
+	}
+}
+
+// WithHealthHandler registers GET /healthz and GET /readyz using a custom HealthHandler.
+func WithHealthHandler(h *HealthHandler) RouterOption {
+	return func(cfg *routerConfig) {
+		cfg.healthHandler = h
+	}
+}
+
+// NewRouter wires all HTTP endpoints, health probes, and authentication middlewares.
 func NewRouter(
 	adminAuth *auth.AdminAuthenticator,
 	clientAuth auth.RequestAuthenticator,
 	adminHandler *AdminHandler,
 	fileHandler *FileHandler,
 	logger *slog.Logger,
+	opts ...RouterOption,
 ) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	cfg := &routerConfig{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(cfg)
+		}
+	}
+	if cfg.healthHandler == nil {
+		cfg.healthHandler = NewHealthHandler(nil, logger)
+	}
+
 	mux := http.NewServeMux()
 
 	requireAdmin := adminAuth.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +81,9 @@ func NewRouter(
 		})
 	}
 
+	mux.HandleFunc("GET /healthz", cfg.healthHandler.Healthz)
+	mux.HandleFunc("GET /readyz", cfg.healthHandler.Readyz)
+
 	mux.Handle("POST /v1/admin/clients", requireAdmin(http.HandlerFunc(adminHandler.CreateClient)))
 	mux.Handle("POST /v1/admin/clients/{client_id}/api-keys", requireAdmin(http.HandlerFunc(adminHandler.CreateAPIKey)))
 	mux.Handle("POST /v1/admin/clients/{client_id}/path-policies", requireAdmin(http.HandlerFunc(adminHandler.UpsertPathPolicy)))
@@ -56,5 +99,33 @@ func NewRouter(
 	mux.Handle("POST /v1/files/{file_id}/presign-download", requireClientAuth(fileHandler.PresignDownload))
 	mux.HandleFunc("GET /v1/files/{file_id}/download", fileHandler.DownloadWithToken)
 
-	return mux
+	if cfg.auditHandler != nil {
+		mux.Handle("GET /v1/audit-logs", requireClientAuth(cfg.auditHandler.ListClientAuditLogs))
+		mux.Handle("GET /v1/admin/audit-logs", requireAdmin(http.HandlerFunc(cfg.auditHandler.ListAdminAuditLogs)))
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := service.WithClientIP(r.Context(), extractClientIP(r))
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func extractClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		first, _, _ := strings.Cut(xff, ",")
+		if ip := strings.TrimSpace(first); ip != "" {
+			return ip
+		}
+	}
+	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+		return realIP
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }

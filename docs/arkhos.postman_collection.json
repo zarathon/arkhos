@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "019345a8-7c20-7000-8000-000000000001",
-    "name": "Arkhos API — Journeys 1, 2 & 3 (STREAM_ENVELOPE & PRESIGNED_CLOUD)",
-    "description": "End-to-end Postman collection for Arkhos Journeys 1, 2, and 3: Multi-Cloud Client Onboarding (LOCAL_DISK, AWS_S3, GCP_GCS, AZURE_BLOB), API Key Issuance, O(1) RAM Chunked AES-256-GCM Upload/Download, Immutable Versioning, Prefix & Metadata Listing, HTTP Range (206 Partial Content), Stateless HMAC Temporary Download Links, Multi-Cloud Presigned Uploads (/presign-upload), and Deadline/Size Confirmation (/confirm).",
+    "name": "Arkhos API — Complete Collection (Journeys 1–5)",
+    "description": "Complete end-to-end Postman collection for Arkhos across all 5 Evolutionary Journeys: Multi-Cloud Client Onboarding (LOCAL_DISK, AWS_S3, GCP_GCS, AZURE_BLOB), Dual Auth (API Key + JWT), O(1) RAM Chunked AES-256-GCM Upload/Download, Immutable Versioning, Prefix & Metadata Listing, HTTP Range (206 Partial Content), Stateless HMAC Download Links, Multi-Cloud Presigned Uploads & Confirmation, Path Policies (Longest-Prefix Match), WORM Legal Hold (423 Locked), Soft-Delete & Crypto-Shredding, Partitioned Hash-Chained Audit Logs (?verify=true), and Health/Readiness Probes.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -39,7 +39,7 @@
   ],
   "item": [
     {
-      "name": "1. Admin — Onboard Client (POST /v1/admin/clients)",
+      "name": "1. Admin (J1/J4) — Onboard Client with KMS & JWT Config (POST /v1/admin/clients)",
       "request": {
         "method": "POST",
         "header": [
@@ -66,7 +66,7 @@
       }
     },
     {
-      "name": "2. Admin — Issue Client API Key (POST /v1/admin/clients/{client_id}/api-keys)",
+      "name": "2. Admin (J1) — Issue Client API Key (POST /v1/admin/clients/{client_id}/api-keys)",
       "request": {
         "method": "POST",
         "header": [
@@ -83,7 +83,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"name\": \"Production Ingest & Reader\",\n  \"scopes\": [\n    \"files:read\",\n    \"files:write\",\n    \"presign:upload\",\n    \"presign:download\"\n  ],\n  \"allowed_path_prefixes\": [\n    \"*\"\n  ]\n}"
+          "raw": "{\n  \"name\": \"Production Ingest & Reader\",\n  \"scopes\": [\n    \"files:read\",\n    \"files:write\",\n    \"files:delete\",\n    \"presign:upload\",\n    \"presign:download\",\n    \"audit:read\"\n  ],\n  \"allowed_path_prefixes\": [\n    \"*\"\n  ]\n}"
         },
         "url": {
           "raw": "{{base_url}}/v1/admin/clients/{{client_id}}/api-keys",
@@ -93,7 +93,52 @@
       }
     },
     {
-      "name": "3. Files (J1/J2) — Upload Encrypted Stream (POST /v1/files/upload)",
+      "name": "3. Admin (J4) — Upsert Path Policy (POST /v1/admin/clients/{client_id}/path-policies)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"path_prefix\": \"financeiro/contratos-criticos/\",\n  \"upload_mode\": \"STREAM_ENVELOPE\",\n  \"max_file_size_bytes\": 104857600,\n  \"allowed_mime_types\": [\n    \"application/pdf\"\n  ],\n  \"retention_days\": 365\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/v1/admin/clients/{{client_id}}/path-policies",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "admin", "clients", "{{client_id}}", "path-policies"]
+        }
+      }
+    },
+    {
+      "name": "4. Admin (J4) — List Path Policies (GET /v1/admin/clients/{client_id}/path-policies)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/v1/admin/clients/{{client_id}}/path-policies",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "admin", "clients", "{{client_id}}", "path-policies"]
+        }
+      }
+    },
+    {
+      "name": "5. Files (J1/J2/J4) — Upload Encrypted Stream (POST /v1/files/upload)",
       "request": {
         "method": "POST",
         "header": [
@@ -130,7 +175,7 @@
       }
     },
     {
-      "name": "4. Files (J2) — Get File Metadata & Lazy Reconcile (GET /v1/files/{file_id})",
+      "name": "6. Files (J2/J3) — Get File Metadata & Lazy Reconcile (GET /v1/files/{file_id})",
       "request": {
         "method": "GET",
         "header": [
@@ -148,7 +193,7 @@
       }
     },
     {
-      "name": "5. Files (J2) — List Files by Prefix & Metadata (GET /v1/files)",
+      "name": "7. Files (J2) — List Files by Prefix & Metadata (GET /v1/files)",
       "request": {
         "method": "GET",
         "header": [
@@ -172,7 +217,7 @@
       }
     },
     {
-      "name": "6. Files (J1/J2) — Download Full or HTTP Range Content (GET /v1/files/{file_id}/content)",
+      "name": "8. Files (J1/J2) — Download Full or HTTP Range Content (GET /v1/files/{file_id}/content)",
       "request": {
         "method": "GET",
         "header": [
@@ -196,7 +241,7 @@
       }
     },
     {
-      "name": "7. Files (J2/J3) — Generate Presigned Download Link (POST /v1/files/{file_id}/presign-download)",
+      "name": "9. Files (J2/J3) — Generate Presigned Download Link (POST /v1/files/{file_id}/presign-download)",
       "request": {
         "method": "POST",
         "header": [
@@ -223,7 +268,7 @@
       }
     },
     {
-      "name": "8. Files (J2) — Public Download via Stateless HMAC Token (GET /v1/files/{file_id}/download)",
+      "name": "10. Files (J2) — Public Download via Stateless HMAC Token (GET /v1/files/{file_id}/download)",
       "request": {
         "method": "GET",
         "header": [],
@@ -238,7 +283,7 @@
       }
     },
     {
-      "name": "9. Files (J3) — Request Presigned Cloud Upload (POST /v1/files/presign-upload)",
+      "name": "11. Files (J3) — Request Presigned Cloud Upload (POST /v1/files/presign-upload)",
       "request": {
         "method": "POST",
         "header": [
@@ -265,7 +310,7 @@
       }
     },
     {
-      "name": "10. Files (J3) — Confirm Presigned Cloud Upload (POST /v1/files/{file_id}/confirm)",
+      "name": "12. Files (J3) — Confirm Presigned Cloud Upload (POST /v1/files/{file_id}/confirm)",
       "request": {
         "method": "POST",
         "header": [
@@ -279,6 +324,96 @@
           "raw": "{{base_url}}/v1/files/{{file_id}}/confirm",
           "host": ["{{base_url}}"],
           "path": ["v1", "files", "{{file_id}}", "confirm"]
+        }
+      }
+    },
+    {
+      "name": "13. Files (J4) — Soft-Delete or Crypto-Shred File (DELETE /v1/files/{file_id}?shred=true)",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "ApiKey {{api_key}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/v1/files/{{file_id}}?shred=true",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "files", "{{file_id}}"],
+          "query": [
+            {"key": "shred", "value": "true"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "14. Audit (J5) — List & Verify Client Hash-Chained Audit Logs (GET /v1/audit-logs?verify=true)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "ApiKey {{api_key}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/v1/audit-logs?limit=100&verify=true",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "audit-logs"],
+          "query": [
+            {"key": "limit", "value": "100"},
+            {"key": "verify", "value": "true"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "15. Admin Audit (J5) — Verify System/Client Audit Chain (GET /v1/admin/audit-logs?chain_key=SYSTEM&verify=true)",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{admin_token}}",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/v1/admin/audit-logs?chain_key=SYSTEM&limit=100&verify=true",
+          "host": ["{{base_url}}"],
+          "path": ["v1", "admin", "audit-logs"],
+          "query": [
+            {"key": "chain_key", "value": "SYSTEM"},
+            {"key": "limit", "value": "100"},
+            {"key": "verify", "value": "true"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "16. Observability (J5) — Liveness Probe (GET /healthz)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/healthz",
+          "host": ["{{base_url}}"],
+          "path": ["healthz"]
+        }
+      }
+    },
+    {
+      "name": "17. Observability (J5) — Readiness Probe (GET /readyz)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/readyz",
+          "host": ["{{base_url}}"],
+          "path": ["readyz"]
         }
       }
     }

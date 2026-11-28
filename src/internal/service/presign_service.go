@@ -63,6 +63,7 @@ type PresignService struct {
 	policies       PolicyReader
 	kmsProvider    kms.KMSProvider
 	storageFactory *storage.Factory
+	audit          AuditRecorder
 	now            func() time.Time
 }
 
@@ -85,6 +86,12 @@ func NewPresignService(
 // WithPolicyStore attaches a PolicyReader to enforce longest-prefix path policies during presigned uploads.
 func (s *PresignService) WithPolicyStore(policies PolicyReader) *PresignService {
 	s.policies = policies
+	return s
+}
+
+// WithAuditRecorder attaches an immutable hash-chained audit recorder to PresignService.
+func (s *PresignService) WithAuditRecorder(recorder AuditRecorder) *PresignService {
+	s.audit = recorder
 	return s
 }
 
@@ -238,6 +245,16 @@ func (s *PresignService) CreatePresignedUpload(ctx context.Context, in PresignUp
 		return nil, err
 	}
 
+	clientIDCopy := in.Client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, in.Client.ID.String(), &clientIDCopy, in.Principal.Actor, domain.AuditActionFilePresigned, &fileIDCopy, map[string]any{
+		"logical_path":   file.LogicalPath,
+		"version":        file.Version,
+		"size_bytes":     file.SizePlaintextBytes,
+		"cloud_provider": string(in.Client.CloudProvider),
+		"upload_mode":    string(file.UploadMode),
+	})
+
 	reqHeaders := presigned.RequiredHeaders
 	if reqHeaders == nil {
 		reqHeaders = map[string]string{
@@ -318,6 +335,15 @@ func (s *PresignService) ConfirmUpload(
 	if !deadlineOK || !sizeOK {
 		_ = prov.Delete(ctx, client.BucketName, file.StorageObjectKey)
 		_ = s.files.UpdateStatusAndETag(ctx, file.ID, domain.FileStatusCorrupted, "", nil)
+		clientIDCopy := client.ID
+		fileIDCopy := file.ID
+		RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, principal.Actor, domain.AuditActionFileCorrupted, &fileIDCopy, map[string]any{
+			"logical_path":        file.LogicalPath,
+			"expected_size_bytes": file.SizePlaintextBytes,
+			"actual_size_bytes":   stat.SizeBytes,
+			"deadline_ok":         deadlineOK,
+			"size_ok":             sizeOK,
+		})
 		return nil, fmt.Errorf(
 			"service: uploaded object violated size or deadline policy (expected %d bytes, got %d): %w",
 			file.SizePlaintextBytes,
@@ -351,6 +377,15 @@ func (s *PresignService) ConfirmUpload(
 	file.Status = domain.FileStatusSealed
 	file.CloudETag = stat.ETag
 	file.SealedAt = &now
+
+	clientIDCopy := client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, principal.Actor, domain.AuditActionFileConfirmed, &fileIDCopy, map[string]any{
+		"logical_path": file.LogicalPath,
+		"version":      file.Version,
+		"cloud_etag":   file.CloudETag,
+		"status":       string(file.Status),
+	})
 	return file, nil
 }
 
@@ -386,6 +421,13 @@ func (s *PresignService) ReconcilePendingFile(ctx context.Context, file *domain.
 			return nil, err
 		}
 		file.Status = domain.FileStatusExpired
+		clientIDCopy := client.ID
+		fileIDCopy := file.ID
+		RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "worker:reconciler", domain.AuditActionFileExpired, &fileIDCopy, map[string]any{
+			"logical_path": file.LogicalPath,
+			"version":      file.Version,
+			"reason":       "object_not_found",
+		})
 		return file, nil
 	}
 
@@ -401,6 +443,14 @@ func (s *PresignService) ReconcilePendingFile(ctx context.Context, file *domain.
 		file.Status = domain.FileStatusSealed
 		file.CloudETag = stat.ETag
 		file.SealedAt = &now
+		clientIDCopy := client.ID
+		fileIDCopy := file.ID
+		RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "worker:reconciler", domain.AuditActionFileConfirmed, &fileIDCopy, map[string]any{
+			"logical_path": file.LogicalPath,
+			"version":      file.Version,
+			"cloud_etag":   file.CloudETag,
+			"status":       string(file.Status),
+		})
 		return file, nil
 	}
 
@@ -409,6 +459,13 @@ func (s *PresignService) ReconcilePendingFile(ctx context.Context, file *domain.
 		return nil, err
 	}
 	file.Status = domain.FileStatusExpired
+	clientIDCopy := client.ID
+	fileIDCopy := file.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "worker:reconciler", domain.AuditActionFileExpired, &fileIDCopy, map[string]any{
+		"logical_path": file.LogicalPath,
+		"version":      file.Version,
+		"reason":       "policy_violation",
+	})
 	return file, nil
 }
 

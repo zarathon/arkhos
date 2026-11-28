@@ -75,6 +75,7 @@ func main() {
 	apiKeyRepo := repository.NewAPIKeyRepository(pool)
 	fileRepo := repository.NewFileRepository(pool)
 	policyRepo := repository.NewPolicyRepository(pool)
+	auditRepo := repository.NewAuditRepository(pool)
 
 	adminAuth := auth.NewAdminAuthenticator(cfg.AdminToken)
 	apiKeyAuth := auth.NewAPIKeyAuthenticator(apiKeyRepo)
@@ -88,13 +89,16 @@ func main() {
 	defer tokenSigner.Close()
 
 	adminSvc := service.NewAdminService(clientRepo, apiKeyRepo, cachedKMS, storageFactory).
-		WithPolicyStore(policyRepo)
+		WithPolicyStore(policyRepo).
+		WithAuditRecorder(auditRepo)
 	presignSvc := service.NewPresignService(fileRepo, clientRepo, cachedKMS, storageFactory).
-		WithPolicyStore(policyRepo)
+		WithPolicyStore(policyRepo).
+		WithAuditRecorder(auditRepo)
 	fileSvc := service.NewFileService(fileRepo, cachedKMS, storageFactory).
 		WithDownloadAuth(clientRepo, tokenSigner).
 		WithPresignReconciler(presignSvc).
-		WithPolicyStore(policyRepo)
+		WithPolicyStore(policyRepo).
+		WithAuditRecorder(auditRepo)
 
 	reconciler := worker.NewReconciler(fileRepo, presignSvc, 15*time.Second, 100, logger).
 		WithExpiration(fileRepo, fileSvc)
@@ -104,8 +108,18 @@ func main() {
 
 	adminHandler := api.NewAdminHandler(adminSvc, logger)
 	fileHandler := api.NewFileHandler(fileSvc, logger, presignSvc)
+	auditHandler := api.NewAuditHandler(auditRepo, logger)
+	healthHandler := api.NewHealthHandler(pool, logger)
 
-	router := api.NewRouter(adminAuth, dualAuth, adminHandler, fileHandler, logger)
+	router := api.NewRouter(
+		adminAuth,
+		dualAuth,
+		adminHandler,
+		fileHandler,
+		logger,
+		api.WithAuditHandler(auditHandler),
+		api.WithHealthHandler(healthHandler),
+	)
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr(),

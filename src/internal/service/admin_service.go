@@ -82,6 +82,7 @@ type AdminService struct {
 	policies       PolicyStore
 	kmsProvider    kms.KMSProvider
 	storageFactory *storage.Factory
+	audit          AuditRecorder
 }
 
 // NewAdminService constructs an AdminService.
@@ -102,6 +103,12 @@ func NewAdminService(
 // WithPolicyStore attaches a PolicyStore to enable client path policy management.
 func (s *AdminService) WithPolicyStore(policies PolicyStore) *AdminService {
 	s.policies = policies
+	return s
+}
+
+// WithAuditRecorder attaches an immutable hash-chained audit recorder to AdminService.
+func (s *AdminService) WithAuditRecorder(recorder AuditRecorder) *AdminService {
+	s.audit = recorder
 	return s
 }
 
@@ -215,6 +222,17 @@ func (s *AdminService) CreateClient(ctx context.Context, in CreateClientInput) (
 	if err := s.clients.Create(ctx, client); err != nil {
 		return nil, err
 	}
+
+	clientCreatedPayload := map[string]any{
+		"slug":                client.Slug,
+		"cloud_provider":      string(client.CloudProvider),
+		"bucket_name":         client.BucketName,
+		"default_upload_mode": string(client.DefaultUploadMode),
+	}
+	clientIDCopy := client.ID
+	RecordAuditEvent(ctx, s.audit, domain.SystemChainKey, &clientIDCopy, "admin", domain.AuditActionClientCreated, &clientIDCopy, clientCreatedPayload)
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "admin", domain.AuditActionClientCreated, &clientIDCopy, clientCreatedPayload)
+
 	return client, nil
 }
 
@@ -292,6 +310,15 @@ func (s *AdminService) CreateAPIKey(ctx context.Context, in CreateAPIKeyInput) (
 		return nil, err
 	}
 
+	clientIDCopy := client.ID
+	keyIDCopy := apiKey.ID
+	RecordAuditEvent(ctx, s.audit, client.ID.String(), &clientIDCopy, "admin", domain.AuditActionAPIKeyCreated, &keyIDCopy, map[string]any{
+		"name":                  apiKey.Name,
+		"key_prefix":            apiKey.KeyPrefix,
+		"scopes":                apiKey.Scopes,
+		"allowed_path_prefixes": apiKey.AllowedPathPrefixes,
+	})
+
 	return &IssuedAPIKey{
 		APIKey:       apiKey,
 		PlaintextKey: plaintextKey,
@@ -366,6 +393,17 @@ func (s *AdminService) UpsertPathPolicy(ctx context.Context, in UpsertPathPolicy
 	if err := s.policies.Upsert(ctx, policy); err != nil {
 		return nil, err
 	}
+
+	clientIDCopy := in.ClientID
+	policyIDCopy := policy.ID
+	RecordAuditEvent(ctx, s.audit, in.ClientID.String(), &clientIDCopy, "admin", domain.AuditActionPathPolicyUpserted, &policyIDCopy, map[string]any{
+		"path_prefix":          policy.PathPrefix,
+		"max_file_size_bytes":  policy.MaxFileSizeBytes,
+		"allowed_mime_types":   policy.AllowedMimeTypes,
+		"retention_days":       policy.RetentionDays,
+		"default_ttl_seconds":  policy.DefaultTTLSeconds,
+	})
+
 	return policy, nil
 }
 

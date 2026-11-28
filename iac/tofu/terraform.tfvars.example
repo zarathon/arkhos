@@ -1,0 +1,19 @@
+client_slug = "acme-corp"
+environment = "prod"
+
+# Enable one or more cloud providers for this tenant's Big Bucket.
+enable_aws_s3     = true
+enable_gcp_gcs    = false
+enable_azure_blob = false
+
+# AWS S3 settings
+aws_region = "sa-east-1"
+
+# GCP Cloud Storage settings
+gcp_project_id = "my-gcp-project-id"
+gcp_region     = "SOUTHAMERICA-EAST1"
+
+# Azure Blob Storage settings
+azure_location             = "brazilsouth"
+azure_resource_group_name  = "rg-arkhos-acme-corp-prod"
+azure_storage_account_name = "arkhosacmecorpprod01"
