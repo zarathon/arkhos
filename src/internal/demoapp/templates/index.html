@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{.Title}}</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-hover: #334155;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-dark: #0284c7;
+      --success: #22c55e;
+      --danger: #ef4444;
+      --warning: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding-bottom: 3rem;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 1rem 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .brand h1 { font-size: 1.25rem; font-weight: 700; color: var(--text); }
+    .badge {
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      font-size: 0.75rem;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      font-family: monospace;
+    }
+    .badge-worm {
+      background: rgba(245, 158, 11, 0.15);
+      color: var(--warning);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+    .badge-ok {
+      background: rgba(34, 197, 94, 0.15);
+      color: var(--success);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+    }
+    nav { display: flex; gap: 0.75rem; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.5rem 1rem;
+      border-radius: 0.375rem;
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      transition: background 0.15s;
+    }
+    .btn:hover { background: var(--surface-hover); }
+    .btn-primary {
+      background: var(--accent-dark);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: #0369a1; }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+    }
+    .btn-danger:hover { background: rgba(239, 68, 68, 0.3); }
+    .btn-sm { padding: 0.3rem 0.65rem; font-size: 0.78rem; }
+    main { max-width: 1280px; margin: 1.5rem auto; padding: 0 1.5rem; }
+    .alert {
+      padding: 0.85rem 1.15rem;
+      border-radius: 0.5rem;
+      margin-bottom: 1.25rem;
+      font-size: 0.9rem;
+    }
+    .alert-success {
+      background: rgba(34, 197, 94, 0.12);
+      border: 1px solid rgba(34, 197, 94, 0.4);
+      color: #86efac;
+    }
+    .alert-error {
+      background: rgba(239, 68, 68, 0.15);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      padding: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1rem;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+    .card-title { font-size: 1.05rem; font-weight: 600; }
+    .filter-bar {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    input[type="text"], select {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.45rem 0.75rem;
+      border-radius: 0.375rem;
+      font-size: 0.875rem;
+    }
+    label.checkbox {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.875rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.75rem 0.65rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+      background: rgba(15, 23, 42, 0.6);
+      padding: 0.15rem 0.4rem;
+      border-radius: 0.25rem;
+      color: var(--accent);
+    }
+    .actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+    .empty-state {
+      text-align: center;
+      padding: 2.5rem 1rem;
+      color: var(--muted);
+    }
+    .meta-bar {
+      display: flex;
+      gap: 1rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Arkhos Document Vault Portal</h1>
+      <span class="badge">LOCAL_DISK</span>
+      <span class="badge">AES-256-GCM Stream</span>
+      {{if .BucketName}}<span class="badge">Bucket: {{.BucketName}}</span>{{end}}
+    </div>
+    <nav>
+      <a href="/" class="btn {{if eq .ActiveTab "list"}}btn-primary{{end}}">Documents List</a>
+      <a href="/documents/new" class="btn {{if eq .ActiveTab "new"}}btn-primary{{end}}">+ Register New Document</a>
+    </nav>
+  </header>
+
+  <main>
+    {{if .FlashMessage}}
+      <div class="alert alert-success">
+        <div>{{.FlashMessage}}</div>
+        {{if .ShareURL}}
+          <div style="margin-top:0.5rem;">
+            <strong>Temporary Stateless HMAC Download URL:</strong>
+            <a href="{{.ShareURL}}" target="_blank" style="color:#38bdf8;word-break:break-all;">{{.ShareURL}}</a>
+          </div>
+        {{end}}
+      </div>
+    {{end}}
+
+    {{if .ErrorMessage}}
+      <div class="alert alert-error">{{.ErrorMessage}}</div>
+    {{end}}
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Stored Documents in Big Bucket</div>
+          <div class="meta-bar">
+            <span>Arkhos API: <code>{{.ArkhosBaseURL}}</code></span>
+            {{if .ClientSlug}}<span>Tenant: <code>{{.ClientSlug}}</code></span>{{end}}
+          </div>
+        </div>
+
+        <form method="GET" action="/" class="filter-bar">
+          <input type="text" name="prefix" value="{{.Prefix}}" placeholder="Filter by folder prefix (e.g. financeiro/)">
+          <input type="text" name="category" value="{{.CategoryFilter}}" placeholder="Filter metadata.category">
+          <label class="checkbox">
+            <input type="checkbox" name="include_versions" value="true" {{if .IncludeVersions}}checked{{end}}>
+            Show all versions (v1, v2...)
+          </label>
+          <button type="submit" class="btn btn-sm btn-primary">Filter</button>
+          <a href="/" class="btn btn-sm">Reset</a>
+        </form>
+      </div>
+
+      {{if .Documents}}
+        <table>
+          <thead>
+            <tr>
+              <th>Logical Path</th>
+              <th>Ver</th>
+              <th>Detected MIME (Magic Bytes)</th>
+              <th>Size (Plain / Encrypted)</th>
+              <th>SHA-256 &amp; Governance</th>
+              <th>Sealed At</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Documents}}
+              <tr>
+                <td>
+                  <strong><code>{{.LogicalPath}}</code></strong>
+                  <div style="font-size:0.75rem;color:#94a3b8;margin-top:0.2rem;">
+                    ID: {{.ID}} | Metadata: {{jsonString .CustomMetadata}}
+                  </div>
+                </td>
+                <td><span class="badge">v{{.Version}}</span></td>
+                <td><code>{{.MimeType}}</code></td>
+                <td>
+                  {{formatBytes .SizePlaintextBytes}}
+                  <span style="color:#94a3b8;font-size:0.75rem;">({{formatBytes .SizeStoredBytes}})</span>
+                </td>
+                <td>
+                  <div style="font-family:monospace;font-size:0.73rem;color:#94a3b8;" title="{{.SHA256Plaintext}}">
+                    SHA256: {{if .SHA256Plaintext}}{{slice .SHA256Plaintext 0 16}}...{{else}}-{{end}}
+                  </div>
+                  {{if .RetainUntil}}
+                    <span class="badge badge-worm" title="WORM Legal Hold Until {{formatTimePtr .RetainUntil}}">
+                      WORM Locked until {{formatTimePtr .RetainUntil}}
+                    </span>
+                  {{end}}
+                </td>
+                <td style="font-size:0.8rem;color:#94a3b8;">{{formatTimePtr .SealedAt}}</td>
+                <td>
+                  <div class="actions">
+                    <a href="/documents/{{.ID}}/download?inline=true" target="_blank" class="btn btn-sm">View</a>
+                    <a href="/documents/{{.ID}}/download" class="btn btn-sm btn-primary">Download</a>
+                    <form method="POST" action="/documents/{{.ID}}/share" style="display:inline;">
+                      <button type="submit" class="btn btn-sm">HMAC Link</button>
+                    </form>
+                    <form method="POST" action="/documents/{{.ID}}/delete?shred=true" style="display:inline;">
+                      <button type="submit" class="btn btn-sm btn-danger" title="Destroy DEK &amp; delete ciphertext">Crypto-Shred</button>
+                    </form>
+                  </div>
+                </td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      {{else}}
+        <div class="empty-state">
+          <p style="margin-bottom:0.75rem;">No documents found matching the current filter.</p>
+          <a href="/documents/new" class="btn btn-primary">+ Register First Document</a>
+        </div>
+      {{end}}
+    </div>
+
+    {{if .AuditVerified}}
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Hash-Chained Audit Trail (Recent Events)</div>
+          <div>
+            {{if .AuditVerified.IntegrityValid}}
+              <span class="badge badge-ok">Chain Integrity Verified ({{.AuditVerified.TotalEntries}} entries)</span>
+            {{else}}
+              <span class="badge btn-danger">Chain Broken! ({{.AuditVerified.Reason}})</span>
+            {{end}}
+          </div>
+        </div>
+        {{if .AuditLogs}}
+          <table>
+            <thead>
+              <tr>
+                <th>Seq #</th>
+                <th>Action</th>
+                <th>Actor</th>
+                <th>Entry Hash (SHA-256)</th>
+                <th>Prev Hash</th>
+                <th>Timestamp</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{range .AuditLogs}}
+                <tr>
+                  <td><code>#{{.SeqNum}}</code></td>
+                  <td><span class="badge">{{.Action}}</span></td>
+                  <td><code>{{.Actor}}</code></td>
+                  <td><code title="{{.EntryHash}}">{{slice .EntryHash 0 18}}...</code></td>
+                  <td><code title="{{.PrevHash}}">{{slice .PrevHash 0 18}}...</code></td>
+                  <td style="font-size:0.8rem;color:#94a3b8;">{{formatTime .CreatedAt}}</td>
+                </tr>
+              {{end}}
+            </tbody>
+          </table>
+        {{end}}
+      </div>
+    {{end}}
+  </main>
+</body>
+</html>
