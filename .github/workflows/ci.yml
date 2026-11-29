@@ -57,7 +57,7 @@ jobs:
         run: npm test
 
       - name: Setup Java 17 (Backward-compatible with Java 11+)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '17'
