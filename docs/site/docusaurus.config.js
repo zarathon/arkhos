@@ -5,7 +5,7 @@ const {themes: prismThemes} = require('prism-react-renderer');
 const config = {
   title: 'Arkhos File Vault',
   tagline: 'Multi-Cloud Envelope Encryption & Pre-Signed Storage Gateway for Client Applications',
-  favicon: 'img/logo.svg',
+  favicon: 'img/arkhos-icon-pixel.png',
 
   url: 'https://zarathon.github.io',
   baseUrl: '/',
@@ -65,7 +65,7 @@ const config = {
         title: 'Arkhos Client Docs',
         logo: {
           alt: 'Arkhos Vault Logo',
-          src: 'img/logo.svg',
+          src: 'img/arkhos-icon-pixel.png',
         },
         items: [
           {
