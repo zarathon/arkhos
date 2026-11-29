@@ -9,6 +9,13 @@
   <a href="https://zarathon.github.io/arkhos/"><img src="https://img.shields.io/badge/Docs-GitHub_Pages_(EN_%2F_PT--BR)-38bdf8.svg" alt="Documentation: GitHub Pages" /></a>
 </p>
 
+<p align="center">
+  <strong>📚 Live Documentation Portal:</strong>
+  <a href="https://zarathon.github.io/arkhos/"><strong>English (<code>zarathon.github.io/arkhos</code>)</strong></a>
+  &nbsp;|&nbsp;
+  <a href="https://zarathon.github.io/arkhos/pt-BR/"><strong>Português (<code>zarathon.github.io/arkhos/pt-BR</code>)</strong></a>
+</p>
+
 **Arkhos** is an open-source, multi-tenant File Vault backend microservice written in **Go (Golang)**. It centralizes, secures, and abstracts file storage across **AWS S3**, **Google Cloud Storage**, **Azure Blob Storage**, and **Local Disk** using constant-memory ($O(1)$ RAM) **Chunked Envelope Encryption (`AES-256-GCM`)** and unified **Multi-Cloud Pre-signed URLs**.
 
 ---
@@ -111,7 +118,11 @@ npx docusaurus serve --port 4000 --host 127.0.0.1
 
 ## Documentation
 
-All project documentation and specifications live in [`docs/`](docs/):
+> **🌐 Official Online Documentation Portal (GitHub Pages):**
+> - **English (`en`):** [https://zarathon.github.io/arkhos/](https://zarathon.github.io/arkhos/)
+> - **Português (`pt-BR`):** [https://zarathon.github.io/arkhos/pt-BR/](https://zarathon.github.io/arkhos/pt-BR/)
+
+All project documentation and specifications also live in [`docs/`](docs/):
 
 - **[Docusaurus Client & Deployment Portal (`docs/site/`)](https://zarathon.github.io/arkhos/)** ([PT-BR](https://zarathon.github.io/arkhos/pt-BR/) | [Source](docs/site/)) — Bilingual (`en` and `pt-BR`) client integration & operations portal covering onboarding, multi-cloud configuration, 6 client use cases, REST API reference with `cURL` examples, multi-language SDKs, and **Standalone & Kubernetes (EKS/GKE/AKS)** deployment guides.
 - **[Product Requirements Document (`docs/PRD.md`)](docs/PRD.md)** — Complete specification structured around 5 Evolutionary Journeys (`J1`–`J5`), API contracts, binary format, and PostgreSQL schema (`UUIDv7`).
