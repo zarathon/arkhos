@@ -1,0 +1,75 @@
+name: Arkhos CI (Go Backend, Polyglot SDKs & Docs)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  go-backend-and-sdk:
+    name: Go Vet, Build & Unit/Contract Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Build Arkhos binaries to dist/
+        run: |
+          go build -o ../dist/arkhos ./cmd/arkhos
+          go build -o ../dist/arkhosctl ./cmd/arkhosctl
+          go build -o ../dist/arkhos-demo ./cmd/arkhos-demo
+
+      - name: Run unit & contract tests with race detector
+        run: go test -race ./internal/auth/... ./internal/config/... ./internal/crypto/... ./internal/demoapp/... ./internal/domain/... ./internal/kms/... ./internal/storage/... ./pkg/arkhos/...
+
+  polyglot-sdks:
+    name: Multi-Language SDKs (Node.js, Java 11/Kotlin, Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Run Node.js / TypeScript SDK Contract Suite
+        working-directory: sdks/node
+        run: npm test
+
+      - name: Setup Java 17 (Backward-compatible with Java 11+)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Compile & Run Java 11+ / Kotlin SDK Contract Suite
+        working-directory: sdks/java-kotlin
+        run: |
+          mkdir -p target/classes target/test-classes
+          javac -d target/classes src/main/java/io/arkhos/sdk/ArkhosClient.java
+          javac -cp target/classes -d target/test-classes src/test/java/io/arkhos/sdk/ArkhosClientTest.java
+          java -cp target/classes:target/test-classes io.arkhos.sdk.ArkhosClientTest
+
+      - name: Run Rust SDK Contract Suite (cargo test)
+        working-directory: sdks/rust
+        run: cargo test
