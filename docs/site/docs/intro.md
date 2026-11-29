@@ -7,9 +7,7 @@ slug: /
 
 # Arkhos Client & Integration Guide
 
-<p align="center">
-  <img src="/img/arkhos-banner.png" alt="Arkhos — Secure Multi-Tenant Object Storage Abstraction" width="760" />
-</p>
+![Arkhos — Secure Multi-Tenant Object Storage Abstraction](/img/arkhos-banner.png)
 
 Welcome to the **Arkhos File Vault** client documentation. Arkhos is a multi-tenant backend microservice that gives your application a single, unified API to store, encrypt, version, share, and audit files across **AWS S3**, **Google Cloud Storage**, **Azure Blob Storage**, and **Local Disk**.
 

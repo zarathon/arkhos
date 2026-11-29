@@ -8,7 +8,8 @@ const config = {
   favicon: 'img/arkhos-icon-pixel.png',
 
   url: 'https://zarathon.github.io',
-  baseUrl: '/',
+  baseUrl: process.env.DOCUSAURUS_BASE_URL || '/arkhos/',
+  trailingSlash: false,
 
   organizationName: 'zarathon',
   projectName: 'arkhos',
