@@ -1,0 +1,37 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Arkhos Server, CLI, or Client SDKs
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! For security vulnerabilities, please **DO NOT** open a public issue — follow [`SECURITY.md`](https://github.com/zarathon/arkhos/blob/main/SECURITY.md) instead.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - Arkhos Vault Server (src/internal)
+        - Administrative CLI (arkhosctl)
+        - Go Client SDK (src/pkg/arkhos)
+        - Node.js / TypeScript SDK (sdks/node)
+        - Java 11+ / Kotlin SDK (sdks/java-kotlin)
+        - Rust SDK (sdks/rust)
+        - Storage Provider (AWS_S3 / GCP_GCS / AZURE_BLOB / LOCAL_DISK)
+        - Documentation / Docusaurus (docs/site)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description & Reproduction Steps
+      description: Provide clear steps to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true

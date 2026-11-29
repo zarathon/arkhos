@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0" /></a>
+  <a href="https://github.com/zarathon/arkhos/actions/workflows/ci.yml"><img src="https://github.com/zarathon/arkhos/actions/workflows/ci.yml/badge.svg" alt="Arkhos CI" /></a>
   <a href="https://zarathon.github.io/arkhos/"><img src="https://img.shields.io/badge/Docs-GitHub_Pages_(EN_%2F_PT--BR)-38bdf8.svg" alt="Documentation: GitHub Pages" /></a>
 </p>
 
@@ -133,6 +134,7 @@ All project documentation and specifications also live in [`docs/`](docs/):
 - **[Sample Web Client Evidence Report (`docs/DEMO_EVIDENCE_REPORT.md`)](docs/DEMO_EVIDENCE_REPORT.md)** ([PT-BR (`docs/RELATORIO_EVIDENCIAS_DEMO.md`)](docs/RELATORIO_EVIDENCIAS_DEMO.md)) — End-to-end visual walkthrough and cryptographic evidence report for `arkhos-demo` on `LOCAL_DISK`.
 - **[Multi-Language SDKs Test Report (`docs/POLYGLOT_SDKS_TEST_REPORT.md`)](docs/POLYGLOT_SDKS_TEST_REPORT.md)** — Contract & Live E2E test execution report for the official **Node.js/TypeScript** (`sdks/node`), **Java 11+/Kotlin** (`sdks/java-kotlin`), and **Rust** (`sdks/rust`) client SDKs.
 - **[Brand Assets & Logos (`docs/assets/brand/`)](docs/assets/brand/)** — Official Arkhos header banner (`arkhos-banner.png`), GitHub dark square avatar (`arkhos-github-avatar.png`), vertical chest logo (`arkhos-logo-vertical.png`), and terminal pixel-art icon (`arkhos-icon-pixel.png`).
+- **[Contributing Guide (`CONTRIBUTING.md`)](CONTRIBUTING.md)**, **[Security Policy (`SECURITY.md`)](SECURITY.md)**, and **[Code of Conduct (`CODE_OF_CONDUCT.md`)](CODE_OF_CONDUCT.md)** — Open-source contribution guidelines, responsible vulnerability disclosure policy, and community standards.
 - **[Agent & Engineering Guidelines (`AGENTS.md`)](AGENTS.md)** — Strict directory responsibilities, architectural invariants, and Go coding standards.
 
 ---

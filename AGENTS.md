@@ -22,6 +22,13 @@ Nunca crie arquivos fora de seus diretórios designados:
 ```text
 arkhos/
 ├── AGENTS.md            # Este guia de engenharia para agentes e subagentes
+├── CODE_OF_CONDUCT.md   # Código de Conduta Open Source (Contributor Covenant v2.1)
+├── CONTRIBUTING.md      # Guia de contribuição, setup local, TDD e invariantes arquiteturais
+├── LICENSE              # Licença Apache 2.0
+├── NOTICE               # Aviso de atribuição Apache 2.0
+├── README.md            # Visão geral do projeto, quickstart e índice de documentação
+├── SECURITY.md          # Política de segurança e divulgação responsável de vulnerabilidades
+├── .github/             # Workflows de CI/CD, Dependabot, CODEOWNERS e templates de Issue/PR
 ├── docs/                # Documentação de arquitetura, PRD, ADRs e especificações OpenAPI
 │   ├── PRD.md
 │   └── ANALISE_MERCADO_E_ARQUITETURA.md

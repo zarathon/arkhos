@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a new capability, KMS provider, storage adapter, or SDK enhancement
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement / Use Case
+      description: Describe the client or operational problem this feature solves.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired API contract, CLI flag, or architectural behavior.
+    validations:
+      required: true

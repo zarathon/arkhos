@@ -1,0 +1,10 @@
+# Default owner for everything in the repository
+* @zarathon
+
+# High-sensitivity cryptographic, KMS, Auth, and SQL migration paths
+/src/internal/crypto/ @zarathon
+/src/internal/kms/ @zarathon
+/src/internal/auth/ @zarathon
+/src/migrations/ @zarathon
+/sdks/ @zarathon
+/.github/ @zarathon
