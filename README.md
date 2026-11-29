@@ -1,6 +1,12 @@
-# Arkhos (`arkhos`)
+<p align="center">
+  <img src="docs/assets/brand/arkhos-banner.png" alt="Arkhos — Secure Multi-Tenant Object Storage Abstraction" width="840" />
+</p>
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+<h1 align="center">Arkhos (<code>arkhos</code>)</h1>
+
+<p align="center">
+  <a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0" /></a>
+</p>
 
 **Arkhos** is an open-source, multi-tenant File Vault backend microservice written in **Go (Golang)**. It centralizes, secures, and abstracts file storage across **AWS S3**, **Google Cloud Storage**, **Azure Blob Storage**, and **Local Disk** using constant-memory ($O(1)$ RAM) **Chunked Envelope Encryption (`AES-256-GCM`)** and unified **Multi-Cloud Pre-signed URLs**.
 
@@ -114,6 +120,7 @@ All project documentation and specifications live in [`docs/`](docs/):
 - **[Postman Collection (`docs/arkhos.postman_collection.json`)](docs/arkhos.postman_collection.json)** — Ready-to-import Postman collection covering all 17 endpoints across Journeys 1–5.
 - **[Sample Web Client Evidence Report (`docs/DEMO_EVIDENCE_REPORT.md`)](docs/DEMO_EVIDENCE_REPORT.md)** ([PT-BR (`docs/RELATORIO_EVIDENCIAS_DEMO.md`)](docs/RELATORIO_EVIDENCIAS_DEMO.md)) — End-to-end visual walkthrough and cryptographic evidence report for `arkhos-demo` on `LOCAL_DISK`.
 - **[Multi-Language SDKs Test Report (`docs/POLYGLOT_SDKS_TEST_REPORT.md`)](docs/POLYGLOT_SDKS_TEST_REPORT.md)** — Contract & Live E2E test execution report for the official **Node.js/TypeScript** (`sdks/node`), **Java 11+/Kotlin** (`sdks/java-kotlin`), and **Rust** (`sdks/rust`) client SDKs.
+- **[Brand Assets & Logos (`docs/assets/brand/`)](docs/assets/brand/)** — Official Arkhos header banner (`arkhos-banner.png`), GitHub dark square avatar (`arkhos-github-avatar.png`), vertical chest logo (`arkhos-logo-vertical.png`), and terminal pixel-art icon (`arkhos-icon-pixel.png`).
 - **[Agent & Engineering Guidelines (`AGENTS.md`)](AGENTS.md)** — Strict directory responsibilities, architectural invariants, and Go coding standards.
 
 ---
